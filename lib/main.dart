@@ -1,18 +1,36 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:firebase_core/firebase_core.dart';
+import 'package:firebase_messaging/firebase_messaging.dart';
 
-// ====== এখানে নিজের তথ্য বসাও ======
-const supabaseUrl = 'https://kaebyirqfysdlpvmelqf.supabase.co';
-const supabaseKey = 'YOUR_ANON_KEY_HERE';
-// ===================================
+import 'config.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await Supabase.initialize(url: supabaseUrl, anonKey: supabaseKey);
+  await initFcm();
   runApp(const MyChatApp());
 }
 
 final supabase = Supabase.instance.client;
+
+// ---------------- Push Notification (FCM) ----------------
+bool fcmReady = false;
+
+Future<void> initFcm() async {
+  try {
+    await Firebase.initializeApp();
+    fcmReady = true;
+  } catch (e) {
+    debugPrint('Firebase চালু হয়নি (নোটিফিকেশন বন্ধ থাকবে): $e');
+  }
+}
+
+Future<void> _saveToken(String token) async {
+  await supabase.rpc('register_token', params: {'t': token});
+}
 
 class MyChatApp extends StatelessWidget {
   const MyChatApp({super.key});
@@ -184,6 +202,49 @@ class ChatPage extends StatefulWidget {
 
 class _ChatPageState extends State<ChatPage> {
   final _controller = TextEditingController();
+  StreamSubscription<String>? _tokenSub;
+
+  @override
+  void initState() {
+    super.initState();
+    _setupPush();
+  }
+
+  Future<void> _setupPush() async {
+    if (!fcmReady) return;
+    try {
+      final fm = FirebaseMessaging.instance;
+      await fm.requestPermission();
+      final token = await fm.getToken();
+      if (token != null) await _saveToken(token);
+      _tokenSub = fm.onTokenRefresh.listen((t) async {
+        try {
+          await _saveToken(t);
+        } catch (_) {}
+      });
+    } catch (e) {
+      debugPrint('টোকেন সেভ হয়নি: $e');
+    }
+  }
+
+  Future<void> _logout() async {
+    try {
+      if (fcmReady) {
+        final token = await FirebaseMessaging.instance.getToken();
+        if (token != null) {
+          await supabase.rpc('unregister_token', params: {'t': token});
+        }
+      }
+    } catch (_) {}
+    await supabase.auth.signOut();
+  }
+
+  @override
+  void dispose() {
+    _tokenSub?.cancel();
+    _controller.dispose();
+    super.dispose();
+  }
 
   final _stream = supabase
       .from('messages')
@@ -225,7 +286,7 @@ class _ChatPageState extends State<ChatPage> {
           IconButton(
             icon: const Icon(Icons.logout),
             tooltip: 'লগআউট',
-            onPressed: () => supabase.auth.signOut(),
+            onPressed: _logout,
           ),
         ],
       ),
