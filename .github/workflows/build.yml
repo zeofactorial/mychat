@@ -36,6 +36,38 @@ jobs:
             grep -q "android.permission.$P" $M || sed -i "s#<application#<uses-permission android:name=\"android.permission.$P\"/>\n    <application#" $M
           done
 
+      - name: Enable desugaring (local notifications)
+        run: |
+          F=android/app/build.gradle.kts
+          if [ -f "$F" ]; then
+            cat >> "$F" <<'EOF'
+
+          android {
+              compileOptions {
+                  isCoreLibraryDesugaringEnabled = true
+              }
+          }
+
+          dependencies {
+              coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
+          }
+          EOF
+          else
+            F=android/app/build.gradle
+            cat >> "$F" <<'EOF'
+
+          android {
+              compileOptions {
+                  coreLibraryDesugaringEnabled true
+              }
+          }
+
+          dependencies {
+              coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.4'
+          }
+          EOF
+          fi
+
       - name: Setup Firebase (google-services)
         env:
           GSJ: ${{ secrets.GOOGLE_SERVICES_JSON }}
