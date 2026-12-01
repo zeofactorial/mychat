@@ -12,7 +12,7 @@ dependencies:
   supabase_flutter: ^2.8.0
   firebase_core: ^4.15.1
   firebase_messaging: ^16.7.1
-  flutter_local_notifications: ^19.0.0
+  shared_preferences: ^2.3.0
 
 flutter:
   uses-material-design: true
