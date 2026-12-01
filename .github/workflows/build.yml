@@ -76,6 +76,19 @@ jobs:
           print('google-services প্লাগইন যোগ হয়েছে')
           PY
 
+      - name: Disable lint (lint tool crashes on plugins)
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cat > ~/.gradle/init.d/no-lint.gradle <<'EOF'
+          allprojects {
+              tasks.configureEach {
+                  if (it.name.startsWith("lintVital") || it.name.startsWith("lintAnalyze")) {
+                      it.enabled = false
+                  }
+              }
+          }
+          EOF
+
       - run: flutter pub get
 
       - run: flutter build apk --release --split-per-abi
