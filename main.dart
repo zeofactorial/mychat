@@ -3,7 +3,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 // ====== এখানে নিজের তথ্য বসাও ======
 const supabaseUrl = 'https://kaebyirqfysdlpvmelqf.supabase.co';
-const supabaseKey = 'YOUR_ANON_KEY_HERE';
+const supabaseKey = 'sb_publishable_BYusVB2zm9Uz7YjNi2RDtw_lGbv0FZZ';
 // ===================================
 
 Future<void> main() async {
