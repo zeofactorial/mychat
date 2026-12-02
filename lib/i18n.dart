@@ -5,14 +5,14 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'themes.dart';
 
 // ---------------- ভাষা ও থিম ----------------
-final appLang = ValueNotifier<String>('bn');
+final appLang = ValueNotifier<String>('en');
 final appTheme = ValueNotifier<ThemeMode>(ThemeMode.light);
 
 bool get isEn => appLang.value == 'en';
 
 Future<void> loadSettings() async {
   final p = await SharedPreferences.getInstance();
-  appLang.value = p.getString('lang') ?? 'bn';
+  appLang.value = p.getString('lang') ?? 'en';
   appTheme.value = (p.getBool('dark') ?? false) ? ThemeMode.dark : ThemeMode.light;
   appColor.value = p.getInt('theme') ?? 0;
 }

@@ -13,6 +13,7 @@ import 'chat_page.dart';
 import 'backup.dart';
 import 'config.dart';
 import 'i18n.dart';
+import 'requests_page.dart';
 import 'search_page.dart';
 import 'settings_page.dart';
 import 'themes.dart';
@@ -67,7 +68,7 @@ Future<void> initFcm() async {
       await android?.createNotificationChannel(AndroidNotificationChannel(
         'msg_${e.key}',
         e.value.$1,
-        importance: Importance.high,
+        importance: Importance.max,
         playSound: uri != null,
         sound: uri == null ? null : UriAndroidNotificationSound(uri),
       ));
@@ -76,15 +77,15 @@ Future<void> initFcm() async {
     FirebaseMessaging.onMessage.listen((msg) {
       final n = msg.notification;
       if (n == null) return;
-      if (msg.data['conversation_id'] == openConversationId) return;
-      final ch = msg.data['channel'] ?? 'msg_default';
+      if (openConversationId != null && msg.data['conversation_id'] == openConversationId) return;
+      final ch = msg.data['channel'] ?? 'msg_bubble';
       localNotif.show(
         msg.hashCode,
         n.title,
         n.body,
         NotificationDetails(
           android: AndroidNotificationDetails(ch, ch,
-              importance: Importance.high, priority: Priority.high),
+              importance: Importance.max, priority: Priority.high),
         ),
       );
     });
@@ -451,6 +452,8 @@ class HomePage extends StatefulWidget {
 class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   RealtimeChannel? _presence;
   RealtimeChannel? _msgCh;
+  RealtimeChannel? _reqCh;
+  int _reqCount = 0;
   StreamSubscription<String>? _tokenSub;
   List<Map<String, dynamic>> _convs = [];
   bool _loading = true;
@@ -470,6 +473,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     _setupPush();
     _joinPresence();
     _watchMessages();
+    _watchRequests();
     await _loadConvs();
     _touchSeen();
     startBgIfEnabled();
@@ -521,6 +525,45 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           callback: (_) => _loadConvs(),
         )
         .subscribe();
+  }
+
+  Future<void> _loadReqCount() async {
+    try {
+      final rows = await supabase
+          .from('chat_requests')
+          .select('id')
+          .eq('to_user', myId)
+          .eq('status', 'pending');
+      if (mounted) setState(() => _reqCount = (rows as List).length);
+    } catch (_) {}
+  }
+
+  void _watchRequests() {
+    _loadReqCount();
+    _reqCh = supabase
+        .channel('home-requests')
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'chat_requests',
+          callback: (_) => _loadReqCount(),
+        )
+        .subscribe();
+  }
+
+  Future<void> _openRequests() async {
+    final r = await Navigator.push<Map<String, dynamic>>(
+      context,
+      MaterialPageRoute(builder: (_) => const RequestsPage()),
+    );
+    _loadReqCount();
+    _loadConvs();
+    if (r == null) return;
+    if (r['open_dm'] == true) {
+      _openDm(r['other_id'] as String);
+    } else {
+      _openChat(r);
+    }
   }
 
   Future<void> _touchSeen() async {
@@ -604,6 +647,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     _tokenSub?.cancel();
     if (_presence != null) supabase.removeChannel(_presence!);
     if (_msgCh != null) supabase.removeChannel(_msgCh!);
+    if (_reqCh != null) supabase.removeChannel(_reqCh!);
     super.dispose();
   }
 
@@ -637,7 +681,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                         final p = others[i];
                         final name = p['username'] as String;
                         return InkWell(
-                          onTap: () => _openDm(p['id'] as String),
+                          onTap: () => _startOrRequest(p['id'] as String),
                           child: Container(
                             width: 72,
                             padding: const EdgeInsets.all(6),
@@ -667,7 +711,32 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       context,
       MaterialPageRoute(builder: (_) => const UserSearchPage()),
     );
-    if (uid != null) _openDm(uid);
+    if (uid != null) _startOrRequest(uid);
+  }
+
+  // আগে থেকে চ্যাট থাকলে সরাসরি খোলে, না থাকলে রিকোয়েস্ট পাঠায়
+  Future<void> _startOrRequest(String uid) async {
+    final exists = _convs.any((c) => c['is_group'] != true && c['other_id'] == uid);
+    if (exists) return _openDm(uid);
+    try {
+      final res = await supabase.rpc('send_chat_request', params: {'other': uid});
+      switch (res) {
+        case 'accepted':
+          _openDm(uid);
+        case 'sent':
+          _snack(t('রিকোয়েস্ট পাঠানো হয়েছে। গ্রহণ করলে চ্যাট করতে পারবে।',
+              'Request sent. You can chat once it is accepted.'));
+        case 'pending':
+          _snack(t('রিকোয়েস্ট আগেই পাঠানো আছে, অপেক্ষা করো।', 'Request already sent, please wait.'));
+        case 'incoming':
+          _snack(t('সে তোমাকে রিকোয়েস্ট পাঠিয়েছে, নোটিফিকেশনে গিয়ে গ্রহণ করো।',
+              'They already sent you a request. Accept it in Notifications.'));
+        default:
+          _snack('$res');
+      }
+    } catch (e) {
+      _snack('$e');
+    }
   }
 
   @override
@@ -685,6 +754,15 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         appBar: AppBar(
           title: const Text('MyChat'),
           actions: [
+            IconButton(
+              tooltip: t('নোটিফিকেশন', 'Notifications'),
+              onPressed: _openRequests,
+              icon: Badge(
+                isLabelVisible: _reqCount > 0,
+                label: m.Text('$_reqCount'),
+                child: const Icon(Icons.notifications),
+              ),
+            ),
             IconButton(
               icon: const Icon(Icons.search),
               tooltip: t('ইউজারনেম খোঁজো', 'Find a username'),
@@ -771,6 +849,26 @@ class _GroupCreatePageState extends State<GroupCreatePage> {
   final _name = TextEditingController();
   final _selected = <String>{};
   bool _busy = false;
+  Set<String>? _contacts;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadContacts();
+  }
+
+  Future<void> _loadContacts() async {
+    try {
+      final rows = await supabase.rpc('my_conversations');
+      final s = <String>{};
+      for (final r in (rows as List)) {
+        if (r['is_group'] != true && r['other_id'] != null) s.add(r['other_id'] as String);
+      }
+      if (mounted) setState(() => _contacts = s);
+    } catch (_) {
+      if (mounted) setState(() => _contacts = <String>{});
+    }
+  }
 
   Future<void> _create() async {
     final name = _name.text.trim();
@@ -801,7 +899,9 @@ class _GroupCreatePageState extends State<GroupCreatePage> {
 
   @override
   Widget build(BuildContext context) {
-    final others = profiles.values.where((p) => p['id'] != myId).toList();
+    final others = profiles.values
+        .where((p) => p['id'] != myId && (_contacts?.contains(p['id']) ?? false))
+        .toList();
     return Scaffold(
       appBar: AppBar(title: const Text('নতুন গ্রুপ')),
       body: Column(
@@ -817,6 +917,13 @@ class _GroupCreatePageState extends State<GroupCreatePage> {
           Expanded(
             child: ListView(
               children: [
+                if (_contacts != null && others.isEmpty)
+                  Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: m.Text(t(
+                        'যাদের সাথে চ্যাট চালু আছে শুধু তাদেরই গ্রুপে যোগ করা যাবে। আগে কাউকে চ্যাট রিকোয়েস্ট পাঠাও।',
+                        'You can only add people you already chat with. Send a chat request first.')),
+                  ),
                 for (final p in others)
                   CheckboxListTile(
                     value: _selected.contains(p['id']),

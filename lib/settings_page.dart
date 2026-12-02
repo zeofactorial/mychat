@@ -22,10 +22,10 @@ class SettingsPage extends StatefulWidget {
 
 class _SettingsPageState extends State<SettingsPage> {
   late final TextEditingController _name = TextEditingController(text: myName);
-  String _sound = (profiles[myId]?['sound'] as String?) ?? 'default';
+  String _sound = (profiles[myId]?['sound'] as String?) ?? 'bubble';
   bool _bg = true;
   bool _busy = false;
-  bool _auto = false;
+  bool _auto = true;
   bool _bkBusy = false;
   int? _last;
 
@@ -34,7 +34,7 @@ class _SettingsPageState extends State<SettingsPage> {
     super.initState();
     SharedPreferences.getInstance().then((p) {
       if (mounted) setState(() {
-        _auto = p.getBool('auto_backup') ?? false;
+        _auto = p.getBool('auto_backup') ?? true;
         _last = p.getInt('last_backup');
       });
     });
@@ -132,7 +132,7 @@ class _SettingsPageState extends State<SettingsPage> {
       t('এই সাউন্ডটা বাজবে', 'This sound will play'),
       NotificationDetails(
         android: AndroidNotificationDetails(ch, ch,
-            importance: Importance.high, priority: Priority.high),
+            importance: Importance.max, priority: Priority.high),
       ),
     );
   }

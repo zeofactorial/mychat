@@ -161,7 +161,7 @@ class Backup {
     try {
       if (_sb.auth.currentUser == null) return;
       final p = await SharedPreferences.getInstance();
-      if (p.getBool('auto_backup') != true) return;
+      if (p.getBool('auto_backup') == false) return;
       final last = p.getInt('last_backup') ?? 0;
       if (DateTime.now().millisecondsSinceEpoch - last < 86400000) return;
       if (await _gs.signInSilently() == null) return;
