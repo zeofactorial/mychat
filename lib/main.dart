@@ -1,124 +1,164 @@
 import 'dart:async';
 
+import 'package:flutter/material.dart' hide Text;
+import 'package:flutter/material.dart' as m show Text;
+import 'package:flutter/services.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
-import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
-import 'package:shared_preferences/shared_preferences.dart';
-import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 
+import 'bg_service.dart';
+import 'chat_page.dart';
 import 'config.dart';
-
-final supabase = Supabase.instance.client;
+import 'i18n.dart';
+import 'search_page.dart';
+import 'settings_page.dart';
+import 'widgets.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await Supabase.initialize(url: supabaseUrl, anonKey: supabaseKey);
+  await loadSettings();
   await initFcm();
-  await SoundCtl.restore();
+  await configureBgService();
   runApp(const MyChatApp());
 }
 
-// ================= Push Notification (FCM) =================
+final supabase = Supabase.instance.client;
+
+// ---------------- গ্লোবাল স্টেট ----------------
 bool fcmReady = false;
+final localNotif = FlutterLocalNotificationsPlugin();
+final onlineUsers = ValueNotifier<Set<String>>(<String>{});
+Map<String, Map<String, dynamic>> profiles = {};
+String? openConversationId; // যে চ্যাট এখন খোলা আছে
+String get myId => supabase.auth.currentUser!.id;
+
+// নোটিফিকেশন সাউন্ডের তালিকা: key -> (নাম, সাউন্ডের URI)
+const Map<String, (String, String?)> soundOptions = {
+  'default': ('ডিফল্ট নোটিফিকেশন', 'content://settings/system/notification_sound'),
+  'ringtone': ('রিংটোন', 'content://settings/system/ringtone'),
+  'alarm': ('অ্যালার্ম', 'content://settings/system/alarm_alert'),
+  'silent': ('নিঃশব্দ', null),
+};
 
 Future<void> initFcm() async {
   try {
     await Firebase.initializeApp();
+    await localNotif.initialize(const InitializationSettings(
+      android: AndroidInitializationSettings('@mipmap/ic_launcher'),
+    ));
+    final android = localNotif.resolvePlatformSpecificImplementation<
+        AndroidFlutterLocalNotificationsPlugin>();
+    for (final e in soundOptions.entries) {
+      final uri = e.value.$2;
+      await android?.createNotificationChannel(AndroidNotificationChannel(
+        'msg_${e.key}',
+        e.value.$1,
+        importance: Importance.high,
+        playSound: uri != null,
+        sound: uri == null ? null : UriAndroidNotificationSound(uri),
+      ));
+    }
+    // অ্যাপ খোলা থাকলে নোটিফিকেশন নিজে দেখাতে হয়
+    FirebaseMessaging.onMessage.listen((msg) {
+      final n = msg.notification;
+      if (n == null) return;
+      if (msg.data['conversation_id'] == openConversationId) return;
+      final ch = msg.data['channel'] ?? 'msg_default';
+      localNotif.show(
+        msg.hashCode,
+        n.title,
+        n.body,
+        NotificationDetails(
+          android: AndroidNotificationDetails(ch, ch,
+              importance: Importance.high, priority: Priority.high),
+        ),
+      );
+    });
     fcmReady = true;
   } catch (e) {
     debugPrint('Firebase চালু হয়নি (নোটিফিকেশন বন্ধ থাকবে): $e');
   }
 }
 
-Future<void> syncToken([String? token]) async {
-  if (!fcmReady) return;
+Future<void> saveToken(String token) async {
+  await supabase.rpc('register_token', params: {'t': token});
+}
+
+Future<void> doLogout() async {
+  await stopBgOnline();
   try {
-    final t = token ?? await FirebaseMessaging.instance.getToken();
-    if (t == null) return;
-    await supabase.rpc('register_token',
-        params: {'t': t, 'ch': await SoundCtl.currentChannel()});
-  } catch (e) {
-    debugPrint('টোকেন সেভ হয়নি: $e');
-  }
-}
-
-// ================= নোটিফিকেশন সাউন্ড =================
-class SoundCtl {
-  static const _ch = MethodChannel('mychat/sound');
-
-  static const List<Map<String, String>> builtins = [
-    {'key': 'pop', 'name': 'পপ (Pop)'},
-    {'key': 'ding', 'name': 'ডিং (Ding)'},
-    {'key': 'chime', 'name': 'চাইম (Chime)'},
-    {'key': 'drop', 'name': 'ড্রপ (Drop)'},
-    {'key': 'marimba', 'name': 'মারিম্বা (Marimba)'},
-    {'key': 'harp', 'name': 'হার্প (Harp)'},
-  ];
-
-  static Future<String> currentChannel() async {
-    final p = await SharedPreferences.getInstance();
-    return p.getString('sound_channel') ?? 'msg_pop';
-  }
-
-  static Future<String> currentLabel() async {
-    final p = await SharedPreferences.getInstance();
-    return p.getString('sound_label') ?? 'পপ (Pop)';
-  }
-
-  static Future<void> restore() async {
-    try {
-      final p = await SharedPreferences.getInstance();
-      if (p.getString('sound_channel') == null) {
-        await apply('raw', 'pop', 'পপ (Pop)');
-      } else if (p.getString('sound_type') == 'raw') {
-        await apply('raw', p.getString('sound_value') ?? 'pop',
-            p.getString('sound_label') ?? 'পপ (Pop)');
+    if (fcmReady) {
+      final token = await FirebaseMessaging.instance.getToken();
+      if (token != null) {
+        await supabase.rpc('unregister_token', params: {'t': token});
       }
-    } catch (e) {
-      debugPrint('সাউন্ড চালু হয়নি: $e');
     }
-  }
-
-  static Future<String> apply(String type, String value, String label) async {
-    final p = await SharedPreferences.getInstance();
-    final old = p.getString('sound_channel');
-    final id = type == 'raw'
-        ? 'msg_$value'
-        : 'msg_c_${DateTime.now().millisecondsSinceEpoch}';
-    if (old != null && old.startsWith('msg_c_') && old != id) {
-      await _ch.invokeMethod('deleteChannel', {'id': old});
-    }
-    await _ch.invokeMethod('createChannel',
-        {'id': id, 'name': 'মেসেজ: $label', 'type': type, 'value': value});
-    await p.setString('sound_channel', id);
-    await p.setString('sound_type', type);
-    await p.setString('sound_value', value);
-    await p.setString('sound_label', label);
-    return id;
-  }
-
-  static Future<void> preview(String type, String value) async {
-    try {
-      await _ch.invokeMethod('preview', {'type': type, 'value': value});
-    } catch (_) {}
-  }
-
-  static Future<String?> pickSystem() => _ch.invokeMethod<String>('pickSystem');
-  static Future<String?> pickFile() => _ch.invokeMethod<String>('pickFile');
+  } catch (_) {}
+  await supabase.auth.signOut();
 }
 
-// ================= অ্যাপ =================
+Future<void> loadProfiles() async {
+  final rows = await supabase.from('profiles').select('id,username,last_seen,sound,avatar_url');
+  profiles = {
+    for (final r in rows) r['id'] as String: Map<String, dynamic>.from(r)
+  };
+}
+
+String nameOf(String? id) => (profiles[id]?['username'] as String?) ?? t('ইউজার', 'User');
+
+String get myName {
+  final n = profiles[myId]?['username'];
+  if (n is String && n.isNotEmpty) return n;
+  final user = supabase.auth.currentUser!;
+  final um = user.userMetadata?['username'];
+  if (um is String && um.isNotEmpty) return um;
+  return (user.email ?? 'user').split('@').first;
+}
+
+// ---------------- সময় ফরম্যাট ----------------
+const _mo = ['জানু', 'ফেব্রু', 'মার্চ', 'এপ্রিল', 'মে', 'জুন', 'জুলাই', 'আগস্ট', 'সেপ্টে', 'অক্টো', 'নভে', 'ডিসে'];
+
+String _hm(DateTime d) {
+  final h = d.hour % 12 == 0 ? 12 : d.hour % 12;
+  return '$h:${d.minute.toString().padLeft(2, '0')} ${d.hour >= 12 ? 'PM' : 'AM'}';
+}
+
+String fmtFull(dynamic iso) {
+  if (iso == null) return '';
+  final d = DateTime.parse(iso.toString()).toLocal();
+  return '${d.day} ${moName(d.month - 1)} ${d.year}, ${_hm(d)}';
+}
+
+String fmtShort(dynamic iso) {
+  if (iso == null) return '';
+  final d = DateTime.parse(iso.toString()).toLocal();
+  final n = DateTime.now();
+  if (d.year == n.year && d.month == n.month && d.day == n.day) return _hm(d);
+  return '${d.day} ${moName(d.month - 1)}';
+}
+
+// ---------------- অ্যাপ ----------------
 class MyChatApp extends StatelessWidget {
   const MyChatApp({super.key});
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      title: 'MyChat',
-      debugShowCheckedModeBanner: false,
-      theme: ThemeData(colorSchemeSeed: Colors.teal, useMaterial3: true),
-      home: const AuthGate(),
+    return ValueListenableBuilder<ThemeMode>(
+      valueListenable: appTheme,
+      builder: (context, mode, _) => MaterialApp(
+        title: 'MyChat',
+        debugShowCheckedModeBanner: false,
+        theme: ThemeData(colorSchemeSeed: Colors.teal, useMaterial3: true),
+        darkTheme: ThemeData(
+            colorSchemeSeed: Colors.teal,
+            brightness: Brightness.dark,
+            useMaterial3: true),
+        themeMode: mode,
+        home: const AuthGate(),
+      ),
     );
   }
 }
@@ -131,30 +171,14 @@ class AuthGate extends StatelessWidget {
     return StreamBuilder<AuthState>(
       stream: supabase.auth.onAuthStateChange,
       builder: (context, snapshot) {
-        return supabase.auth.currentSession == null
-            ? const LoginPage()
-            : const HomePage();
+        final session = supabase.auth.currentSession;
+        return session == null ? const LoginPage() : const HomePage();
       },
     );
   }
 }
 
-void showMsg(BuildContext context, String text) {
-  ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
-}
-
-String hm(dynamic iso) {
-  try {
-    final d = DateTime.parse(iso.toString()).toLocal();
-    final h = d.hour.toString().padLeft(2, '0');
-    final m = d.minute.toString().padLeft(2, '0');
-    return '$h:$m';
-  } catch (_) {
-    return '';
-  }
-}
-
-// ================= লগইন / সাইন আপ =================
+// ---------------- লগইন / সাইন আপ ----------------
 class LoginPage extends StatefulWidget {
   const LoginPage({super.key});
 
@@ -172,42 +196,42 @@ class _LoginPageState extends State<LoginPage> {
   Future<void> _submit() async {
     final email = _email.text.trim();
     final password = _password.text;
-    final username = _username.text.trim().toLowerCase();
+    final username = _username.text.trim();
 
     if (email.isEmpty || password.length < 6) {
-      showMsg(context, 'ইমেইল দাও এবং পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের দাও');
+      _msg('ইমেইল দাও এবং পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের দাও');
       return;
     }
-    if (_isSignUp && !RegExp(r'^[a-z0-9_]{3,20}$').hasMatch(username)) {
-      showMsg(context,
-          'ইউজারনেম ৩-২০ অক্ষরের হবে: ইংরেজি ছোট হাতের অক্ষর, সংখ্যা বা _ (আন্ডারস্কোর)');
+    if (_isSignUp && username.isEmpty) {
+      _msg('একটা ইউজারনেম দাও');
       return;
     }
 
     setState(() => _loading = true);
     try {
       if (_isSignUp) {
-        final free = await supabase
-            .rpc('username_available', params: {'u': username});
-        if (free != true) {
-          if (mounted) showMsg(context, 'এই ইউজারনেম আগে থেকেই নেওয়া, অন্যটা দাও');
-          if (mounted) setState(() => _loading = false);
-          return;
-        }
         await supabase.auth.signUp(
           email: email,
           password: password,
           data: {'username': username},
         );
       } else {
-        await supabase.auth.signInWithPassword(email: email, password: password);
+        await supabase.auth.signInWithPassword(
+          email: email,
+          password: password,
+        );
       }
     } on AuthException catch (e) {
-      if (mounted) showMsg(context, e.message);
+      _msg(e.message);
     } catch (e) {
-      if (mounted) showMsg(context, 'কিছু একটা সমস্যা হয়েছে: $e');
+      _msg('কিছু একটা সমস্যা হয়েছে: $e');
     }
     if (mounted) setState(() => _loading = false);
+  }
+
+  void _msg(String text) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
   }
 
   @override
@@ -223,13 +247,14 @@ class _LoginPageState extends State<LoginPage> {
                 const Icon(Icons.chat_bubble_rounded,
                     size: 72, color: Colors.teal),
                 const SizedBox(height: 8),
-                Text('MyChat', style: Theme.of(context).textTheme.headlineMedium),
+                Text('MyChat',
+                    style: Theme.of(context).textTheme.headlineMedium),
                 const SizedBox(height: 24),
                 if (_isSignUp) ...[
                   TextField(
                     controller: _username,
-                    decoration: const InputDecoration(
-                      labelText: 'ইউজারনেম (যেমন: rakib_01)',
+                    decoration: InputDecoration(
+                      labelText: tr('ইউজারনেম'),
                       border: OutlineInputBorder(),
                     ),
                   ),
@@ -238,8 +263,8 @@ class _LoginPageState extends State<LoginPage> {
                 TextField(
                   controller: _email,
                   keyboardType: TextInputType.emailAddress,
-                  decoration: const InputDecoration(
-                    labelText: 'ইমেইল',
+                  decoration: InputDecoration(
+                    labelText: tr('ইমেইল'),
                     border: OutlineInputBorder(),
                   ),
                 ),
@@ -247,8 +272,8 @@ class _LoginPageState extends State<LoginPage> {
                 TextField(
                   controller: _password,
                   obscureText: true,
-                  decoration: const InputDecoration(
-                    labelText: 'পাসওয়ার্ড',
+                  decoration: InputDecoration(
+                    labelText: tr('পাসওয়ার্ড'),
                     border: OutlineInputBorder(),
                   ),
                 ),
@@ -281,7 +306,7 @@ class _LoginPageState extends State<LoginPage> {
   }
 }
 
-// ================= হোম: কথোপকথনের তালিকা =================
+// ---------------- হোম (চ্যাট লিস্ট + সবার তালিকা) ----------------
 class HomePage extends StatefulWidget {
   const HomePage({super.key});
 
@@ -289,496 +314,400 @@ class HomePage extends StatefulWidget {
   State<HomePage> createState() => _HomePageState();
 }
 
-class _HomePageState extends State<HomePage> {
+class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
+  RealtimeChannel? _presence;
+  RealtimeChannel? _msgCh;
   StreamSubscription<String>? _tokenSub;
-
-  final _stream = supabase
-      .from('messages')
-      .stream(primaryKey: ['id'])
-      .order('created_at', ascending: false)
-      .limit(500);
+  List<Map<String, dynamic>> _convs = [];
+  bool _loading = true;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _init();
+  }
+
+  Future<void> _init() async {
+    try {
+      await loadProfiles();
+    } catch (_) {}
+    if (mounted) setState(() {});
     _setupPush();
+    _joinPresence();
+    _watchMessages();
+    await _loadConvs();
+    _touchSeen();
+    startBgIfEnabled();
   }
 
   Future<void> _setupPush() async {
     if (!fcmReady) return;
     try {
-      await FirebaseMessaging.instance.requestPermission();
-      await syncToken();
-      _tokenSub = FirebaseMessaging.instance.onTokenRefresh
-          .listen((t) => syncToken(t));
+      final fm = FirebaseMessaging.instance;
+      await fm.requestPermission();
+      final token = await fm.getToken();
+      if (token != null) await saveToken(token);
+      _tokenSub = fm.onTokenRefresh.listen((t) async {
+        try {
+          await saveToken(t);
+        } catch (_) {}
+      });
     } catch (e) {
-      debugPrint('পুশ সেটআপ হয়নি: $e');
+      debugPrint('টোকেন সেভ হয়নি: $e');
     }
   }
 
-  Future<void> _logout() async {
-    try {
-      if (fcmReady) {
-        final token = await FirebaseMessaging.instance.getToken();
-        if (token != null) {
-          await supabase.rpc('unregister_token', params: {'t': token});
+  void _joinPresence() {
+    final ch = supabase.channel('online-users');
+    ch.onPresenceSync((_) {
+      final ids = <String>{};
+      for (final s in ch.presenceState()) {
+        for (final p in s.presences) {
+          final u = p.payload['uid'];
+          if (u is String) ids.add(u);
         }
       }
+      onlineUsers.value = ids;
+    }).subscribe((status, error) async {
+      if (status == RealtimeSubscribeStatus.subscribed) {
+        await ch.track({'uid': myId});
+      }
+    });
+    _presence = ch;
+  }
+
+  void _watchMessages() {
+    _msgCh = supabase
+        .channel('home-messages')
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'messages',
+          callback: (_) => _loadConvs(),
+        )
+        .subscribe();
+  }
+
+  Future<void> _touchSeen() async {
+    try {
+      await supabase
+          .from('profiles')
+          .update({'last_seen': DateTime.now().toUtc().toIso8601String()})
+          .eq('id', myId);
     } catch (_) {}
-    await supabase.auth.signOut();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _presence?.track({'uid': myId});
+      _loadConvs();
+    } else if (state == AppLifecycleState.paused) {
+      _touchSeen();
+    }
+  }
+
+  Future<void> _loadConvs() async {
+    try {
+      final rows = await supabase.rpc('my_conversations');
+      if (!mounted) return;
+      setState(() {
+        _convs = List<Map<String, dynamic>>.from(
+            (rows as List).map((e) => Map<String, dynamic>.from(e)));
+        _loading = false;
+      });
+    } catch (e) {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _openChat(Map<String, dynamic> c) async {
+    await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => ChatPage(
+          conversationId: c['id'] as String,
+          title: (c['name'] as String?) ?? 'চ্যাট',
+          isGroup: c['is_group'] == true,
+          otherId: c['other_id'] as String?,
+        ),
+      ),
+    );
+    _loadConvs();
+  }
+
+  Future<void> _openDm(String uid) async {
+    try {
+      final cid = await supabase.rpc('get_or_create_dm', params: {'other': uid});
+      await _openChat({
+        'id': cid,
+        'name': nameOf(uid),
+        'is_group': false,
+        'other_id': uid,
+      });
+    } catch (e) {
+      _snack('চ্যাট খোলা যায়নি: $e');
+    }
+  }
+
+  Future<void> _newGroup() async {
+    final r = await Navigator.push<Map<String, dynamic>>(
+      context,
+      MaterialPageRoute(builder: (_) => const GroupCreatePage()),
+    );
+    if (r != null) _openChat(r);
+  }
+
+  void _snack(String t) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(t)));
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _tokenSub?.cancel();
+    if (_presence != null) supabase.removeChannel(_presence!);
+    if (_msgCh != null) supabase.removeChannel(_msgCh!);
     super.dispose();
   }
 
-  String get _me {
-    final u = supabase.auth.currentUser!;
-    final n = u.userMetadata?['username'];
-    if (n is String && n.isNotEmpty) return n;
-    return (u.email ?? 'user').split('@').first.toLowerCase();
+  Widget _peopleStrip() {
+    return ValueListenableBuilder<Set<String>>(
+      valueListenable: onlineUsers,
+      builder: (context, online, _) {
+        final others = profiles.values
+            .where((p) => p['id'] != myId && online.contains(p['id']))
+            .toList()
+          ..sort((a, b) =>
+              (a['username'] as String).compareTo(b['username'] as String));
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+              child: m.Text(
+                  t('${others.length} জন অনলাইনে', '${others.length} online'),
+                  style: Theme.of(context).textTheme.labelLarge),
+            ),
+            SizedBox(
+              height: 92,
+              child: others.isEmpty
+                  ? const Center(child: Text('এখন কেউ অনলাইনে নেই'))
+                  : ListView.builder(
+                      scrollDirection: Axis.horizontal,
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      itemCount: others.length,
+                      itemBuilder: (context, i) {
+                        final p = others[i];
+                        final name = p['username'] as String;
+                        return InkWell(
+                          onTap: () => _openDm(p['id'] as String),
+                          child: Container(
+                            width: 72,
+                            padding: const EdgeInsets.all(6),
+                            child: Column(
+                              children: [
+                                Avatar(name, uid: p['id'] as String, online: true, radius: 22),
+                                const SizedBox(height: 4),
+                                m.Text(name,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(fontSize: 12)),
+                              ],
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+            ),
+          ],
+        );
+      },
+    );
   }
 
-  void _open(Widget page) =>
-      Navigator.push(context, MaterialPageRoute(builder: (_) => page));
+  Future<void> _search() async {
+    final uid = await Navigator.push<String>(
+      context,
+      MaterialPageRoute(builder: (_) => const UserSearchPage()),
+    );
+    if (uid != null) _openDm(uid);
+  }
 
   @override
   Widget build(BuildContext context) {
-    final myId = supabase.auth.currentUser!.id;
+    // শুধু যাদের সাথে মেসেজ হয়েছে (বা গ্রুপ) তারাই তালিকায় থাকবে
+    final visible = _convs
+        .where((c) =>
+            c['is_group'] == true ||
+            c['last_content'] != null ||
+            c['last_deleted'] == true)
+        .toList();
+    return ValueListenableBuilder<String>(
+      valueListenable: appLang,
+      builder: (context, _, __) => Scaffold(
+        appBar: AppBar(
+          title: const Text('MyChat'),
+          actions: [
+            IconButton(
+              icon: const Icon(Icons.search),
+              tooltip: t('ইউজারনেম খোঁজো', 'Find a username'),
+              onPressed: _search,
+            ),
+            IconButton(
+              icon: const Icon(Icons.settings),
+              tooltip: t('সেটিংস', 'Settings'),
+              onPressed: () async {
+                await Navigator.push(context,
+                    MaterialPageRoute(builder: (_) => const SettingsPage()));
+                setState(() {});
+              },
+            ),
+          ],
+        ),
+        floatingActionButton: FloatingActionButton.extended(
+          onPressed: _newGroup,
+          icon: const Icon(Icons.group_add),
+          label: m.Text(t('নতুন গ্রুপ', 'New group')),
+        ),
+        body: Column(
+          children: [
+            _peopleStrip(),
+            const Divider(height: 1),
+            Expanded(
+              child: _loading
+                  ? const Center(child: CircularProgressIndicator())
+                  : visible.isEmpty
+                      ? Center(
+                          child: Padding(
+                          padding: const EdgeInsets.all(24),
+                          child: m.Text(
+                              t('এখনো কোনো চ্যাট নেই।\nউপরের সার্চ আইকনে ইউজারনেম লিখে চ্যাট শুরু করো, অথবা অনলাইনে থাকা কারো নামে চাপো।',
+                                  'No chats yet.\nSearch a username with the search icon, or tap someone who is online.'),
+                              textAlign: TextAlign.center),
+                        ))
+                      : RefreshIndicator(
+                          onRefresh: _loadConvs,
+                          child: ListView.builder(
+                            itemCount: visible.length,
+                            itemBuilder: (context, i) {
+                              final c = visible[i];
+                              final isGroup = c['is_group'] == true;
+                              final name = (c['name'] as String?) ?? t('চ্যাট', 'Chat');
+                              final last = c['last_deleted'] == true
+                                  ? t('মেসেজ মুছে ফেলা হয়েছে', 'Message deleted')
+                                  : (c['last_content'] as String?) ?? t('নতুন চ্যাট', 'New chat');
+                              return ValueListenableBuilder<Set<String>>(
+                                valueListenable: onlineUsers,
+                                builder: (context, on, _) => ListTile(
+                                  leading: Avatar(name,
+                                      uid: c['other_id'] as String?,
+                                      group: isGroup,
+                                      online: !isGroup && on.contains(c['other_id'])),
+                                  title: m.Text(name),
+                                  subtitle: m.Text(last,
+                                      maxLines: 1, overflow: TextOverflow.ellipsis),
+                                  trailing: m.Text(fmtShort(c['last_at']),
+                                      style: Theme.of(context).textTheme.bodySmall),
+                                  onTap: () => _openChat(c),
+                                ),
+                              );
+                            },
+                          ),
+                        ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// ---------------- নতুন গ্রুপ ----------------
+class GroupCreatePage extends StatefulWidget {
+  const GroupCreatePage({super.key});
+
+  @override
+  State<GroupCreatePage> createState() => _GroupCreatePageState();
+}
+
+class _GroupCreatePageState extends State<GroupCreatePage> {
+  final _name = TextEditingController();
+  final _selected = <String>{};
+  bool _busy = false;
+
+  Future<void> _create() async {
+    final name = _name.text.trim();
+    if (name.isEmpty || _selected.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('গ্রুপের নাম দাও আর কমপক্ষে একজনকে বাছো')));
+      return;
+    }
+    setState(() => _busy = true);
+    try {
+      final cid = await supabase.rpc('create_group',
+          params: {'gname': name, 'members': _selected.toList()});
+      if (!mounted) return;
+      Navigator.pop(context, {
+        'id': cid,
+        'name': name,
+        'is_group': true,
+        'other_id': null,
+      });
+    } catch (e) {
+      if (mounted) {
+        setState(() => _busy = false);
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('গ্রুপ হয়নি: $e')));
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final others = profiles.values.where((p) => p['id'] != myId).toList();
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('চ্যাট'),
-        actions: [
-          IconButton(
-            icon: const Icon(Icons.music_note),
-            tooltip: 'নোটিফিকেশন সাউন্ড',
-            onPressed: () => _open(const SoundPage()),
-          ),
-          IconButton(
-            icon: const Icon(Icons.logout),
-            tooltip: 'লগআউট',
-            onPressed: _logout,
-          ),
-        ],
-      ),
-      floatingActionButton: FloatingActionButton.extended(
-        onPressed: () => _open(const NewChatPage()),
-        icon: const Icon(Icons.search),
-        label: const Text('ইউজারনেম খোঁজো'),
-      ),
+      appBar: AppBar(title: const Text('নতুন গ্রুপ')),
       body: Column(
         children: [
           Padding(
             padding: const EdgeInsets.all(12),
-            child: Row(
-              children: [
-                const Icon(Icons.alternate_email, size: 18),
-                const SizedBox(width: 6),
-                Expanded(
-                  child: Text('তোমার ইউজারনেম: $_me (বন্ধুকে এটা দাও)'),
-                ),
-              ],
-            ),
-          ),
-          const Divider(height: 1),
-          Expanded(
-            child: StreamBuilder<List<Map<String, dynamic>>>(
-              stream: _stream,
-              builder: (context, snapshot) {
-                if (snapshot.hasError) {
-                  return Center(child: Text('এরর: ${snapshot.error}'));
-                }
-                if (!snapshot.hasData) {
-                  return const Center(child: CircularProgressIndicator());
-                }
-                final convs = <String, Map<String, dynamic>>{};
-                for (final m in snapshot.data!) {
-                  if (m['receiver_id'] == null) continue;
-                  final mine = m['user_id'] == myId;
-                  final pid = (mine ? m['receiver_id'] : m['user_id']) as String;
-                  convs.putIfAbsent(pid, () => m);
-                }
-                if (convs.isEmpty) {
-                  return const Center(
-                    child: Padding(
-                      padding: EdgeInsets.all(24),
-                      child: Text(
-                        'এখনো কোনো চ্যাট নেই।\nনিচের বাটনে চেপে বন্ধুর ইউজারনেম খোঁজো।',
-                        textAlign: TextAlign.center,
-                      ),
-                    ),
-                  );
-                }
-                final items = convs.entries.toList();
-                return ListView.separated(
-                  itemCount: items.length,
-                  separatorBuilder: (_, __) => const Divider(height: 1),
-                  itemBuilder: (context, i) {
-                    final pid = items[i].key;
-                    final m = items[i].value;
-                    final mine = m['user_id'] == myId;
-                    final name = ((mine ? m['receiver_username'] : m['username']) ??
-                            'user')
-                        .toString();
-                    final text = (m['content'] ?? '').toString();
-                    return ListTile(
-                      leading: CircleAvatar(
-                        child: Text(name.isEmpty ? '?' : name[0].toUpperCase()),
-                      ),
-                      title: Text('@$name'),
-                      subtitle: Text(
-                        mine ? 'তুমি: $text' : text,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      trailing: Text(hm(m['created_at'])),
-                      onTap: () => _open(
-                          ChatPage(partnerId: pid, partnerName: name)),
-                    );
-                  },
-                );
-              },
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-// ================= ইউজারনেম দিয়ে খোঁজা =================
-class NewChatPage extends StatefulWidget {
-  const NewChatPage({super.key});
-
-  @override
-  State<NewChatPage> createState() => _NewChatPageState();
-}
-
-class _NewChatPageState extends State<NewChatPage> {
-  final _q = TextEditingController();
-  Map<String, dynamic>? _found;
-  bool _searched = false;
-  bool _loading = false;
-
-  Future<void> _search() async {
-    final q = _q.text.trim().replaceAll('@', '');
-    if (q.isEmpty) return;
-    setState(() {
-      _loading = true;
-      _found = null;
-      _searched = false;
-    });
-    try {
-      final res = await supabase.rpc('find_user', params: {'q': q});
-      if (res is List && res.isNotEmpty) {
-        _found = Map<String, dynamic>.from(res.first as Map);
-      }
-    } catch (e) {
-      if (mounted) showMsg(context, 'খোঁজা যায়নি: $e');
-    }
-    if (mounted) {
-      setState(() {
-        _loading = false;
-        _searched = true;
-      });
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(title: const Text('ইউজারনেম খোঁজো')),
-      body: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          children: [
-            TextField(
-              controller: _q,
-              autofocus: true,
-              textInputAction: TextInputAction.search,
-              onSubmitted: (_) => _search(),
+            child: TextField(
+              controller: _name,
               decoration: InputDecoration(
-                hintText: 'হুবহু ইউজারনেম লেখো',
-                prefixText: '@',
-                border: const OutlineInputBorder(),
-                suffixIcon: IconButton(
-                  icon: const Icon(Icons.search),
-                  onPressed: _search,
-                ),
-              ),
+                  labelText: tr('গ্রুপের নাম'), border: OutlineInputBorder()),
             ),
-            const SizedBox(height: 20),
-            if (_loading) const CircularProgressIndicator(),
-            if (_found != null)
-              Card(
-                child: ListTile(
-                  leading: CircleAvatar(
-                    child: Text(_found!['username'].toString()[0].toUpperCase()),
-                  ),
-                  title: Text('@${_found!['username']}'),
-                  subtitle: const Text('চ্যাট শুরু করতে চাপো'),
-                  trailing: const Icon(Icons.chat),
-                  onTap: () => Navigator.pushReplacement(
-                    context,
-                    MaterialPageRoute(
-                      builder: (_) => ChatPage(
-                        partnerId: _found!['id'].toString(),
-                        partnerName: _found!['username'].toString(),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            if (_searched && _found == null && !_loading)
-              const Text('এই ইউজারনেমে কাউকে পাওয়া যায়নি।'),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-// ================= ব্যক্তিগত চ্যাট =================
-class ChatPage extends StatefulWidget {
-  final String partnerId;
-  final String partnerName;
-
-  const ChatPage({super.key, required this.partnerId, required this.partnerName});
-
-  @override
-  State<ChatPage> createState() => _ChatPageState();
-}
-
-class _ChatPageState extends State<ChatPage> {
-  final _controller = TextEditingController();
-
-  final _stream = supabase
-      .from('messages')
-      .stream(primaryKey: ['id'])
-      .order('created_at', ascending: false)
-      .limit(500);
-
-  Future<void> _send() async {
-    final text = _controller.text.trim();
-    if (text.isEmpty) return;
-    _controller.clear();
-    try {
-      await supabase.from('messages').insert({
-        'receiver_id': widget.partnerId,
-        'content': text,
-      });
-    } catch (e) {
-      if (mounted) showMsg(context, 'মেসেজ যায়নি: $e');
-    }
-  }
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final myId = supabase.auth.currentUser!.id;
-    final pid = widget.partnerId;
-
-    return Scaffold(
-      appBar: AppBar(title: Text('@${widget.partnerName}')),
-      body: Column(
-        children: [
+          ),
           Expanded(
-            child: StreamBuilder<List<Map<String, dynamic>>>(
-              stream: _stream,
-              builder: (context, snapshot) {
-                if (snapshot.hasError) {
-                  return Center(child: Text('এরর: ${snapshot.error}'));
-                }
-                if (!snapshot.hasData) {
-                  return const Center(child: CircularProgressIndicator());
-                }
-                final messages = snapshot.data!.where((m) {
-                  return (m['user_id'] == pid && m['receiver_id'] == myId) ||
-                      (m['user_id'] == myId && m['receiver_id'] == pid);
-                }).toList();
-                if (messages.isEmpty) {
-                  return const Center(child: Text('প্রথম মেসেজটা পাঠাও!'));
-                }
-                return ListView.builder(
-                  reverse: true,
-                  padding: const EdgeInsets.all(12),
-                  itemCount: messages.length,
-                  itemBuilder: (context, i) {
-                    final m = messages[i];
-                    return _Bubble(
-                      text: (m['content'] ?? '').toString(),
-                      time: hm(m['created_at']),
-                      mine: m['user_id'] == myId,
-                    );
-                  },
-                );
-              },
+            child: ListView(
+              children: [
+                for (final p in others)
+                  CheckboxListTile(
+                    value: _selected.contains(p['id']),
+                    title: Text(p['username'] as String),
+                    secondary: Avatar(p['username'] as String, uid: p['id'] as String, radius: 18),
+                    onChanged: (v) => setState(() {
+                      v == true
+                          ? _selected.add(p['id'] as String)
+                          : _selected.remove(p['id']);
+                    }),
+                  ),
+              ],
             ),
           ),
           SafeArea(
             child: Padding(
-              padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: TextField(
-                      controller: _controller,
-                      textInputAction: TextInputAction.send,
-                      onSubmitted: (_) => _send(),
-                      decoration: InputDecoration(
-                        hintText: 'মেসেজ লেখো...',
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(24),
-                        ),
-                        contentPadding: const EdgeInsets.symmetric(
-                            horizontal: 16, vertical: 10),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  IconButton.filled(
-                    onPressed: _send,
-                    icon: const Icon(Icons.send),
-                  ),
-                ],
+              padding: const EdgeInsets.all(12),
+              child: SizedBox(
+                width: double.infinity,
+                child: FilledButton(
+                  onPressed: _busy ? null : _create,
+                  child: const Text('গ্রুপ বানাও'),
+                ),
               ),
             ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _Bubble extends StatelessWidget {
-  final String text;
-  final String time;
-  final bool mine;
-
-  const _Bubble({required this.text, required this.time, required this.mine});
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return Align(
-      alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
-      child: Container(
-        margin: const EdgeInsets.symmetric(vertical: 4),
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-        constraints:
-            BoxConstraints(maxWidth: MediaQuery.of(context).size.width * 0.75),
-        decoration: BoxDecoration(
-          color: mine ? scheme.primaryContainer : scheme.surfaceContainerHighest,
-          borderRadius: BorderRadius.circular(14),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.end,
-          children: [
-            Align(
-              alignment: Alignment.centerLeft,
-              child: Text(text, style: const TextStyle(fontSize: 16)),
-            ),
-            Text(time, style: TextStyle(fontSize: 10, color: scheme.outline)),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-// ================= নোটিফিকেশন সাউন্ড বাছাই =================
-class SoundPage extends StatefulWidget {
-  const SoundPage({super.key});
-
-  @override
-  State<SoundPage> createState() => _SoundPageState();
-}
-
-class _SoundPageState extends State<SoundPage> {
-  String _channel = 'msg_pop';
-  String _label = '';
-
-  @override
-  void initState() {
-    super.initState();
-    _load();
-  }
-
-  Future<void> _load() async {
-    _channel = await SoundCtl.currentChannel();
-    _label = await SoundCtl.currentLabel();
-    if (mounted) setState(() {});
-  }
-
-  Future<void> _chooseBuiltin(Map<String, String> s) async {
-    try {
-      await SoundCtl.preview('raw', s['key']!);
-      await SoundCtl.apply('raw', s['key']!, s['name']!);
-      await syncToken();
-      await _load();
-      if (mounted) showMsg(context, 'সাউন্ড বদলানো হয়েছে: ${s['name']}');
-    } catch (e) {
-      if (mounted) showMsg(context, 'সাউন্ড বদলানো যায়নি: $e');
-    }
-  }
-
-  Future<void> _pick(bool system) async {
-    try {
-      final uri = system ? await SoundCtl.pickSystem() : await SoundCtl.pickFile();
-      if (uri == null) return;
-      await SoundCtl.apply('uri', uri, system ? 'ফোনের সাউন্ড' : 'নিজের ফাইল');
-      await SoundCtl.preview('uri', uri);
-      await syncToken();
-      await _load();
-      if (mounted) showMsg(context, 'সাউন্ড বদলানো হয়েছে');
-    } catch (e) {
-      if (mounted) showMsg(context, 'সাউন্ড বদলানো যায়নি: $e');
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(title: const Text('নোটিফিকেশন সাউন্ড')),
-      body: ListView(
-        children: [
-          Padding(
-            padding: const EdgeInsets.all(16),
-            child: Text('বর্তমান সাউন্ড: $_label'),
-          ),
-          for (final s in SoundCtl.builtins)
-            ListTile(
-              leading: IconButton(
-                icon: const Icon(Icons.play_circle_outline),
-                onPressed: () => SoundCtl.preview('raw', s['key']!),
-              ),
-              title: Text(s['name']!),
-              trailing: _channel == 'msg_${s['key']}'
-                  ? const Icon(Icons.check_circle, color: Colors.teal)
-                  : null,
-              onTap: () => _chooseBuiltin(s),
-            ),
-          const Divider(),
-          ListTile(
-            leading: const Icon(Icons.library_music),
-            title: const Text('ফোনের নোটিফিকেশন সাউন্ড থেকে বাছাই'),
-            trailing: _channel.startsWith('msg_c_')
-                ? const Icon(Icons.check_circle, color: Colors.teal)
-                : null,
-            onTap: () => _pick(true),
-          ),
-          ListTile(
-            leading: const Icon(Icons.upload_file),
-            title: const Text('নিজের গান/অডিও ফাইল বাছাই'),
-            subtitle: const Text('Android 10 বা তার বেশি লাগবে'),
-            onTap: () => _pick(false),
           ),
         ],
       ),

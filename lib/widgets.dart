@@ -1,0 +1,96 @@
+import 'dart:math' as math;
+
+import 'package:flutter/material.dart' hide Text;
+
+import 'i18n.dart';
+import 'main.dart' show profiles;
+
+// গাছের পাতার আকৃতি, ৩০ ডিগ্রি বাঁকানো
+class LeafClipper extends CustomClipper<Path> {
+  @override
+  Path getClip(Size size) {
+    final side = size.shortestSide * 0.74;
+    final c = size.center(Offset.zero);
+    final rect = Rect.fromCenter(center: c, width: side, height: side);
+    final leaf = Path()
+      ..addRRect(RRect.fromRectAndCorners(
+        rect,
+        topRight: Radius.circular(side),
+        bottomLeft: Radius.circular(side),
+      ));
+    final mat = Matrix4.translationValues(c.dx, c.dy, 0) *
+        Matrix4.rotationZ(30 * math.pi / 180) *
+        Matrix4.translationValues(-c.dx, -c.dy, 0);
+    return leaf.transform(mat.storage);
+  }
+
+  @override
+  bool shouldReclip(covariant CustomClipper<Path> oldClipper) => false;
+}
+
+// প্রোফাইল ছবি (পাতার আকৃতি) + অনলাইন সবুজ বিন্দু
+class Avatar extends StatelessWidget {
+  final String name;
+  final bool online;
+  final double radius;
+  final bool group;
+  final String? uid;
+  final String? url;
+
+  const Avatar(this.name,
+      {super.key, this.online = false, this.radius = 24, this.group = false, this.uid, this.url});
+
+  Widget _placeholder(ColorScheme scheme) {
+    return Container(
+      color: scheme.primaryContainer,
+      alignment: Alignment.center,
+      child: group
+          ? Icon(Icons.groups, size: radius * 0.9, color: scheme.onPrimaryContainer)
+          : Text(name.isEmpty ? '?' : name.characters.first.toUpperCase(),
+              style: TextStyle(fontSize: radius * 0.8, color: scheme.onPrimaryContainer)),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final s = radius * 2;
+    final img = url ?? (uid != null ? profiles[uid]?['avatar_url'] as String? : null);
+    final leaf = ClipPath(
+      clipper: LeafClipper(),
+      child: SizedBox(
+        width: s,
+        height: s,
+        child: (img != null && img.isNotEmpty)
+            ? Image.network(img,
+                fit: BoxFit.cover,
+                errorBuilder: (_, __, ___) => _placeholder(scheme))
+            : _placeholder(scheme),
+      ),
+    );
+    return SizedBox(
+      width: s,
+      height: s,
+      child: Stack(
+        clipBehavior: Clip.none,
+        children: [
+          leaf,
+          if (online)
+            Positioned(
+              right: s * 0.06,
+              bottom: s * 0.06,
+              child: Container(
+                width: s * 0.24,
+                height: s * 0.24,
+                decoration: BoxDecoration(
+                  color: Colors.green,
+                  shape: BoxShape.circle,
+                  border: Border.all(color: scheme.surface, width: 2),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
