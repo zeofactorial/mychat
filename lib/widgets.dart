@@ -4,6 +4,7 @@ import 'package:flutter/material.dart' hide Text;
 
 import 'i18n.dart';
 import 'main.dart' show profiles;
+import 'shapes.dart';
 
 // গাছের পাতার আকৃতি, ৩০ ডিগ্রি বাঁকানো
 class LeafClipper extends CustomClipper<Path> {
@@ -60,7 +61,11 @@ class Avatar extends StatelessWidget {
       final v = profiles[uid]?['avatar_url'];
       if (v is String) img = v;
     }
-    final leaf = ClipPath(
+    final sv = uid == null ? null : profiles[uid]?['shape'];
+    final shapeIdx = sv is int ? sv : 5;
+    final leaf = !group
+        ? ShapeAvatar(url: img, name: name, shape: shapeIdx, size: s)
+        : ClipPath(
       clipper: LeafClipper(),
       child: SizedBox(
         width: s,

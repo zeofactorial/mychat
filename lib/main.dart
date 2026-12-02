@@ -10,10 +10,12 @@ import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 
 import 'bg_service.dart';
 import 'chat_page.dart';
+import 'backup.dart';
 import 'config.dart';
 import 'i18n.dart';
 import 'search_page.dart';
 import 'settings_page.dart';
+import 'themes.dart';
 import 'widgets.dart';
 
 Future<void> main() async {
@@ -22,6 +24,7 @@ Future<void> main() async {
   await loadSettings();
   await initFcm();
   await configureBgService();
+  Backup.autoIfDue();
   runApp(const MyChatApp());
 }
 
@@ -41,6 +44,14 @@ const Map<String, (String, String?)> soundOptions = {
   'ringtone': ('রিংটোন', 'content://settings/system/ringtone'),
   'alarm': ('অ্যালার্ম', 'content://settings/system/alarm_alert'),
   'silent': ('নিঃশব্দ', null),
+  'pop': ('Pop', 'android.resource://com.rakib.mychat/raw/pop'),
+  'bubble': ('Bubble', 'android.resource://com.rakib.mychat/raw/bubble'),
+  'chime': ('Chime', 'android.resource://com.rakib.mychat/raw/chime'),
+  'dingdong': ('Ding-Dong', 'android.resource://com.rakib.mychat/raw/dingdong'),
+  'marimba': ('Marimba', 'android.resource://com.rakib.mychat/raw/marimba'),
+  'harp': ('Harp', 'android.resource://com.rakib.mychat/raw/harp'),
+  'crystal': ('Crystal', 'android.resource://com.rakib.mychat/raw/crystal'),
+  'droplet': ('Droplet', 'android.resource://com.rakib.mychat/raw/droplet'),
 };
 
 Future<void> initFcm() async {
@@ -101,7 +112,7 @@ Future<void> doLogout() async {
 }
 
 Future<void> loadProfiles() async {
-  final rows = await supabase.from('profiles').select('id,username,last_seen,sound,avatar_url');
+  final rows = await supabase.from('profiles').select('id,username,last_seen,sound,avatar_url,shape');
   profiles = {
     for (final r in rows) r['id'] as String: Map<String, dynamic>.from(r)
   };
@@ -146,18 +157,18 @@ class MyChatApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return ValueListenableBuilder<ThemeMode>(
-      valueListenable: appTheme,
-      builder: (context, mode, _) => MaterialApp(
-        title: 'MyChat',
-        debugShowCheckedModeBanner: false,
-        theme: ThemeData(colorSchemeSeed: Colors.teal, useMaterial3: true),
-        darkTheme: ThemeData(
-            colorSchemeSeed: Colors.teal,
-            brightness: Brightness.dark,
-            useMaterial3: true),
-        themeMode: mode,
-        home: const AuthGate(),
+    return ValueListenableBuilder<int>(
+      valueListenable: appColor,
+      builder: (context, _, __) => ValueListenableBuilder<ThemeMode>(
+        valueListenable: appTheme,
+        builder: (context, mode, _) => MaterialApp(
+          title: 'MyChat',
+          debugShowCheckedModeBanner: false,
+          theme: buildTheme(Brightness.light),
+          darkTheme: buildTheme(Brightness.dark),
+          themeMode: mode,
+          home: const AuthGate(),
+        ),
       ),
     );
   }
@@ -178,7 +189,7 @@ class AuthGate extends StatelessWidget {
   }
 }
 
-// ---------------- লগইন / সাইন আপ ----------------
+// ---------------- লগইন / সাইন আপ (ইমেইলে ৬ সংখ্যার কোড সহ) ----------------
 class LoginPage extends StatefulWidget {
   const LoginPage({super.key});
 
@@ -190,8 +201,28 @@ class _LoginPageState extends State<LoginPage> {
   final _email = TextEditingController();
   final _password = TextEditingController();
   final _username = TextEditingController();
+  final _code = TextEditingController();
   bool _isSignUp = false;
   bool _loading = false;
+  bool _verify = false;
+  int _cool = 0;
+  Timer? _timer;
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  void _startCooldown() {
+    _timer?.cancel();
+    setState(() => _cool = 60);
+    _timer = Timer.periodic(const Duration(seconds: 1), (tm) {
+      if (!mounted) return tm.cancel();
+      setState(() => _cool--);
+      if (_cool <= 0) tm.cancel();
+    });
+  }
 
   Future<void> _submit() async {
     final email = _email.text.trim();
@@ -210,17 +241,45 @@ class _LoginPageState extends State<LoginPage> {
     setState(() => _loading = true);
     try {
       if (_isSignUp) {
-        await supabase.auth.signUp(
+        final r = await supabase.auth.signUp(
           email: email,
           password: password,
           data: {'username': username},
         );
+        if (r.user != null && (r.user!.identities?.isEmpty ?? false)) {
+          _msg(t('এই ইমেইল আগেই নিবন্ধিত, লগইন করো', 'This email is already registered. Please log in.'));
+        } else if (r.session == null) {
+          setState(() => _verify = true);
+          _startCooldown();
+        }
       } else {
         await supabase.auth.signInWithPassword(
           email: email,
           password: password,
         );
       }
+    } on AuthException catch (e) {
+      if (e.message.toLowerCase().contains('not confirmed')) {
+        try {
+          await supabase.auth.resend(type: OtpType.signup, email: email);
+        } catch (_) {}
+        setState(() => _verify = true);
+        _startCooldown();
+      } else {
+        _msg(e.message);
+      }
+    } catch (e) {
+      _msg('কিছু একটা সমস্যা হয়েছে: $e');
+    }
+    if (mounted) setState(() => _loading = false);
+  }
+
+  Future<void> _confirm() async {
+    setState(() => _loading = true);
+    try {
+      await supabase.auth.verifyOTP(
+          type: OtpType.signup, email: _email.text.trim(), token: _code.text.trim());
+      // AuthGate নিজে চ্যাটে নিয়ে যাবে
     } on AuthException catch (e) {
       _msg(e.message);
     } catch (e) {
@@ -229,75 +288,150 @@ class _LoginPageState extends State<LoginPage> {
     if (mounted) setState(() => _loading = false);
   }
 
+  Future<void> _resend() async {
+    try {
+      await supabase.auth.resend(type: OtpType.signup, email: _email.text.trim());
+      _startCooldown();
+    } on AuthException catch (e) {
+      _msg(e.message);
+    }
+  }
+
   void _msg(String text) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: m.Text(text)));
+  }
+
+  Widget _verifyForm() {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(t('ইমেইল যাচাই করো', 'Verify your email'),
+            style: Theme.of(context).textTheme.titleLarge),
+        const SizedBox(height: 8),
+        m.Text(
+          '${t('৬ সংখ্যার কোড পাঠানো হয়েছে:', 'We sent a code to:')}\n${_email.text.trim()}',
+          textAlign: TextAlign.center,
+        ),
+        const SizedBox(height: 16),
+        TextField(
+          controller: _code,
+          keyboardType: TextInputType.number,
+          textAlign: TextAlign.center,
+          maxLength: 8,
+          style: const TextStyle(fontSize: 26, letterSpacing: 6),
+          decoration: InputDecoration(
+            labelText: t('কোড', 'Code'),
+            border: const OutlineInputBorder(),
+          ),
+        ),
+        const SizedBox(height: 8),
+        SizedBox(
+          width: double.infinity,
+          child: FilledButton(
+            onPressed: _loading ? null : _confirm,
+            child: Text(t('নিশ্চিত করো', 'Confirm')),
+          ),
+        ),
+        TextButton(
+          onPressed: _cool > 0 ? null : _resend,
+          child: Text(_cool > 0
+              ? t('আবার পাঠাও ($_cool সে.)', 'Resend ($_cool s)')
+              : t('আবার কোড পাঠাও', 'Resend code')),
+        ),
+        TextButton(
+          onPressed: () => setState(() => _verify = false),
+          child: Text(t('পেছনে যাও', 'Back')),
+        ),
+      ],
+    );
   }
 
   @override
   Widget build(BuildContext context) {
+    final a = curColor;
     return Scaffold(
       body: SafeArea(
         child: Center(
           child: SingleChildScrollView(
             padding: const EdgeInsets.all(24),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const Icon(Icons.chat_bubble_rounded,
-                    size: 72, color: Colors.teal),
-                const SizedBox(height: 8),
-                Text('MyChat',
-                    style: Theme.of(context).textTheme.headlineMedium),
-                const SizedBox(height: 24),
-                if (_isSignUp) ...[
-                  TextField(
-                    controller: _username,
-                    decoration: InputDecoration(
-                      labelText: tr('ইউজারনেম'),
-                      border: OutlineInputBorder(),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 420),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    width: 84,
+                    height: 84,
+                    decoration: BoxDecoration(
+                      gradient: a.grad,
+                      shape: BoxShape.circle,
+                      boxShadow: [
+                        BoxShadow(
+                            color: a.c1.withValues(alpha: .4),
+                            blurRadius: 24,
+                            offset: const Offset(0, 10))
+                      ],
                     ),
+                    child: const Icon(Icons.chat_bubble_rounded,
+                        size: 44, color: Colors.white),
                   ),
                   const SizedBox(height: 12),
+                  Text('MyChat', style: Theme.of(context).textTheme.headlineMedium),
+                  const SizedBox(height: 24),
+                  if (_verify)
+                    _verifyForm()
+                  else ...[
+                    if (_isSignUp) ...[
+                      TextField(
+                        controller: _username,
+                        decoration: InputDecoration(
+                          labelText: tr('ইউজারনেম'),
+                          border: const OutlineInputBorder(),
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                    ],
+                    TextField(
+                      controller: _email,
+                      keyboardType: TextInputType.emailAddress,
+                      decoration: InputDecoration(
+                        labelText: tr('ইমেইল'),
+                        border: const OutlineInputBorder(),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: _password,
+                      obscureText: true,
+                      decoration: InputDecoration(
+                        labelText: tr('পাসওয়ার্ড'),
+                        border: const OutlineInputBorder(),
+                      ),
+                    ),
+                    const SizedBox(height: 20),
+                    SizedBox(
+                      width: double.infinity,
+                      child: FilledButton(
+                        onPressed: _loading ? null : _submit,
+                        child: _loading
+                            ? const SizedBox(
+                                height: 20,
+                                width: 20,
+                                child: CircularProgressIndicator(strokeWidth: 2),
+                              )
+                            : Text(_isSignUp ? 'সাইন আপ' : 'লগইন'),
+                      ),
+                    ),
+                    TextButton(
+                      onPressed: () => setState(() => _isSignUp = !_isSignUp),
+                      child: Text(_isSignUp
+                          ? 'আগে থেকেই অ্যাকাউন্ট আছে? লগইন করো'
+                          : 'নতুন? সাইন আপ করো'),
+                    ),
+                  ],
                 ],
-                TextField(
-                  controller: _email,
-                  keyboardType: TextInputType.emailAddress,
-                  decoration: InputDecoration(
-                    labelText: tr('ইমেইল'),
-                    border: OutlineInputBorder(),
-                  ),
-                ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: _password,
-                  obscureText: true,
-                  decoration: InputDecoration(
-                    labelText: tr('পাসওয়ার্ড'),
-                    border: OutlineInputBorder(),
-                  ),
-                ),
-                const SizedBox(height: 20),
-                SizedBox(
-                  width: double.infinity,
-                  child: FilledButton(
-                    onPressed: _loading ? null : _submit,
-                    child: _loading
-                        ? const SizedBox(
-                            height: 20,
-                            width: 20,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : Text(_isSignUp ? 'সাইন আপ' : 'লগইন'),
-                  ),
-                ),
-                TextButton(
-                  onPressed: () => setState(() => _isSignUp = !_isSignUp),
-                  child: Text(_isSignUp
-                      ? 'আগে থেকেই অ্যাকাউন্ট আছে? লগইন করো'
-                      : 'নতুন? সাইন আপ করো'),
-                ),
-              ],
+              ),
             ),
           ),
         ),

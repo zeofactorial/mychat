@@ -2,6 +2,8 @@ import 'package:flutter/material.dart' hide Text;
 import 'package:flutter/material.dart' as m show Text;
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'themes.dart';
+
 // ---------------- ভাষা ও থিম ----------------
 final appLang = ValueNotifier<String>('bn');
 final appTheme = ValueNotifier<ThemeMode>(ThemeMode.light);
@@ -12,6 +14,13 @@ Future<void> loadSettings() async {
   final p = await SharedPreferences.getInstance();
   appLang.value = p.getString('lang') ?? 'bn';
   appTheme.value = (p.getBool('dark') ?? false) ? ThemeMode.dark : ThemeMode.light;
+  appColor.value = p.getInt('theme') ?? 0;
+}
+
+Future<void> setColorTheme(int i) async {
+  appColor.value = i;
+  final p = await SharedPreferences.getInstance();
+  await p.setInt('theme', i);
 }
 
 Future<void> setLang(String l) async {
