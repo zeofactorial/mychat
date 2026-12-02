@@ -38,7 +38,7 @@ jobs:
           if 'xmlns:tools' not in t:
               t = t.replace('<manifest ', '<manifest xmlns:tools="http://schemas.android.com/tools" ', 1)
           for p in ['INTERNET', 'POST_NOTIFICATIONS', 'RECORD_AUDIO', 'WAKE_LOCK',
-                    'FOREGROUND_SERVICE', 'FOREGROUND_SERVICE_SPECIAL_USE']:
+                    'FOREGROUND_SERVICE', 'FOREGROUND_SERVICE_SPECIAL_USE', 'VIBRATE']:
               if 'android.permission.' + p + '"' not in t:
                   t = t.replace('<application', '<uses-permission android:name="android.permission.' + p + '"/>\n    <application', 1)
           if 'flutter_background_service.BackgroundService' not in t:
@@ -51,6 +51,13 @@ jobs:
           f.write_text(t)
           print(t)
           PY
+
+      - name: Sounds + fixed signing key
+        run: |
+          mkdir -p android/app/src/main/res/raw
+          cp android_res/raw/* android/app/src/main/res/raw/
+          mkdir -p ~/.android
+          cp signing/debug.keystore ~/.android/debug.keystore
 
       - name: Set minSdk 24
         run: |
@@ -151,4 +158,5 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: mychat-apk
-          path: build/app/outputs/flutter-apk/*-release.apk
+          path: build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
+          retention-days: 1
