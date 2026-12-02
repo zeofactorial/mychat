@@ -66,6 +66,21 @@ jobs:
           done
           grep -n "minSdk" android/app/build.gradle* || true
 
+      - name: Pin Kotlin plugin version (new Kotlin not on Maven yet)
+        run: |
+          python3 - <<'PY'
+          import re, pathlib
+          for name in ['android/settings.gradle.kts', 'android/settings.gradle']:
+              f = pathlib.Path(name)
+              if not f.exists():
+                  continue
+              t = f.read_text()
+              new, n = re.subn(r'(org\.jetbrains\.kotlin\.android["\']\)?\s*version\s*["\'])[0-9][0-9.]*', r'\g<1>2.2.20', t)
+              print(name, 'kotlin pinned' if n else 'kotlin line not found')
+              f.write_text(new)
+          PY
+          grep -n "kotlin" android/settings.gradle* || true
+
       - name: Enable desugaring (local notifications)
         run: |
           F=android/app/build.gradle.kts
