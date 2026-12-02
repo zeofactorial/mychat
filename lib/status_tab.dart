@@ -1,8 +1,10 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart' hide Text;
+import 'package:flutter/services.dart';
 import 'package:flutter/material.dart' as m show Text;
 import 'package:supabase_flutter/supabase_flutter.dart';
 
@@ -28,6 +30,8 @@ class _StatusTabState extends State<StatusTab> {
   Map<String, List<Map<String, dynamic>>> _by = {}; // user_id -> statuses (পুরনো → নতুন)
   Timer? _timer;
   bool _busy = false;
+  Map<String, List<Map<String, dynamic>>> _reacts = {}; // status_id -> reactions
+  Map<String, int> _cc = {}; // status_id -> comment count
   Uint8List? _bytes; // বাছাই করা ছবি (পোস্টের আগে)
   String _ext = 'jpg';
 
@@ -63,7 +67,30 @@ class _StatusTabState extends State<StatusTab> {
       for (final r in rows) {
         by.putIfAbsent(r['user_id'] as String, () => []).add(Map<String, dynamic>.from(r));
       }
-      if (mounted) setState(() => _by = by);
+      final ids = [for (final l in by.values) for (final r in l) r['id']];
+      var reacts = <String, List<Map<String, dynamic>>>{};
+      var cc = <String, int>{};
+      if (ids.isNotEmpty) {
+        try {
+          final rr = await supabase.from('status_reactions').select('status_id,user_id,emoji').inFilter('status_id', ids);
+          for (final r in rr) {
+            reacts.putIfAbsent(r['status_id'] as String, () => []).add(Map<String, dynamic>.from(r));
+          }
+        } catch (_) {}
+        try {
+          final cr = await supabase.from('status_comments').select('status_id').inFilter('status_id', ids);
+          for (final r in cr) {
+            cc[r['status_id'] as String] = (cc[r['status_id'] as String] ?? 0) + 1;
+          }
+        } catch (_) {}
+      }
+      if (mounted) {
+        setState(() {
+          _by = by;
+          _reacts = reacts;
+          _cc = cc;
+        });
+      }
     } catch (_) {}
   }
 
@@ -147,51 +174,163 @@ class _StatusTabState extends State<StatusTab> {
     Navigator.push(context, MaterialPageRoute(builder: (_) => ImageViewPage(url: url)));
   }
 
-  // ফেসবুকের মতো ফিড কার্ড
-  Widget _card(BuildContext context, Map<String, dynamic> st) {
-    final uid = st['user_id'] as String;
-    final img = st['image_url'] as String?;
-    final txt = (st['text'] as String?) ?? '';
-    return Container(
-      margin: const EdgeInsets.only(bottom: 14),
-      decoration: BoxDecoration(color: cardBg(context), borderRadius: BorderRadius.circular(20)),
-      clipBehavior: Clip.antiAlias,
-      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(12, 10, 4, 6),
-          child: Row(children: [
-            Avatar(nameOf(uid), uid: uid, radius: 20, viewable: true),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                m.Text(uid == myId ? t('তুমি', 'You') : nameOf(uid),
-                    style: const TextStyle(fontWeight: FontWeight.w600)),
-                m.Text(timeAgo(st['created_at']),
-                    style: TextStyle(fontSize: 12, color: Theme.of(context).hintColor)),
-              ]),
+  Future<void> _react(Map<String, dynamic> st, String emoji) async {
+    final id = st['id'] as String;
+    final list = [...(_reacts[id] ?? <Map<String, dynamic>>[])];
+    final i = list.indexWhere((r) => r['user_id'] == myId);
+    final same = i >= 0 && list[i]['emoji'] == emoji;
+    if (i >= 0) list.removeAt(i);
+    if (!same) list.add({'status_id': id, 'user_id': myId, 'emoji': emoji});
+    setState(() => _reacts[id] = list);
+    try {
+      if (same) {
+        await supabase.from('status_reactions').delete().eq('status_id', id).eq('user_id', myId);
+      } else {
+        await supabase
+            .from('status_reactions')
+            .upsert({'status_id': id, 'user_id': myId, 'emoji': emoji}, onConflict: 'status_id,user_id');
+      }
+    } catch (e) {
+      _snack(t('রিঅ্যাক্ট হয়নি: $e', 'Reaction failed: $e'));
+      _load();
+    }
+  }
+
+  void _showReactors(Map<String, dynamic> st) {
+    final list = _reacts[st['id']] ?? [];
+    showModalBottomSheet(
+      context: context,
+      builder: (_) => SafeArea(
+        child: ListView(shrinkWrap: true, children: [
+          for (final r in list)
+            ListTile(
+              leading: Avatar(nameOf(r['user_id'] as String), uid: r['user_id'] as String, radius: 18),
+              title: m.Text(r['user_id'] == myId ? t('তুমি', 'You') : nameOf(r['user_id'] as String)),
+              trailing: m.Text(r['emoji'] as String, style: const TextStyle(fontSize: 24)),
             ),
-            if (uid == myId)
-              IconButton(icon: const Icon(Icons.delete_outline), onPressed: () => _deleteStatus(st)),
+        ]),
+      ),
+    );
+  }
+
+  Future<void> _openComments(Map<String, dynamic> st) async {
+    await showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (_) => _CommentsSheet(statusId: st['id'] as String, ownerId: st['user_id'] as String),
+    );
+    _load();
+  }
+
+  String _shareText(Map<String, dynamic> st) {
+    final txt = (st['text'] as String?) ?? '';
+    final img = st['image_url'] as String?;
+    return '📢 ${nameOf(st['user_id'] as String)}${txt.isNotEmpty ? ': $txt' : ''}${img != null && img.isNotEmpty ? '\n$img' : ''}';
+  }
+
+  void _share(Map<String, dynamic> st) {
+    showModalBottomSheet(
+      context: context,
+      builder: (c) => SafeArea(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          ListTile(
+            leading: const Icon(Icons.repeat),
+            title: m.Text(t('নিজের স্ট্যাটাসে শেয়ার', 'Share to my status')),
+            onTap: () async {
+              Navigator.pop(c);
+              try {
+                await supabase.from('statuses').insert({
+                  'user_id': myId,
+                  'text': '🔁 ${nameOf(st['user_id'] as String)}: ${(st['text'] as String?) ?? ''}'.trim(),
+                  'image_url': st['image_url'],
+                });
+                await _load();
+                _snack(t('শেয়ার হয়েছে', 'Shared'));
+              } catch (e) {
+                _snack(t('শেয়ার হয়নি: $e', 'Share failed: $e'));
+              }
+            },
+          ),
+          ListTile(
+            leading: const Icon(Icons.send_outlined),
+            title: m.Text(t('চ্যাটে পাঠাও', 'Send in chat')),
+            onTap: () {
+              Navigator.pop(c);
+              _sendToChat(st);
+            },
+          ),
+          ListTile(
+            leading: const Icon(Icons.copy),
+            title: m.Text(t('কপি করো', 'Copy')),
+            onTap: () async {
+              Navigator.pop(c);
+              await Clipboard.setData(ClipboardData(text: _shareText(st)));
+              _snack(t('কপি হয়েছে', 'Copied'));
+            },
+          ),
+        ]),
+      ),
+    );
+  }
+
+  Future<void> _sendToChat(Map<String, dynamic> st) async {
+    List convs;
+    try {
+      convs = await supabase.rpc('my_conversations') as List;
+    } catch (e) {
+      _snack('$e');
+      return;
+    }
+    if (!mounted) return;
+    final pick = await showDialog<Map<String, dynamic>>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: m.Text(t('কার কাছে পাঠাবে?', 'Send to')),
+        content: SizedBox(
+          width: double.maxFinite,
+          child: ListView(shrinkWrap: true, children: [
+            for (final cv in convs)
+              ListTile(
+                leading: Avatar(
+                    cv['is_group'] == true ? ((cv['name'] as String?) ?? '') : nameOf(cv['other_id'] as String?),
+                    uid: cv['is_group'] == true ? null : cv['other_id'] as String?,
+                    group: cv['is_group'] == true,
+                    radius: 18),
+                title: m.Text(cv['is_group'] == true ? ((cv['name'] as String?) ?? '') : nameOf(cv['other_id'] as String?)),
+                onTap: () => Navigator.pop(c, Map<String, dynamic>.from(cv)),
+              ),
           ]),
         ),
-        if (txt.isNotEmpty)
-          Padding(
-            padding: EdgeInsets.fromLTRB(14, 0, 14, img != null ? 10 : 14),
-            child: m.Text(txt, style: const TextStyle(fontSize: 16)),
-          ),
-        if (img != null && img.isNotEmpty)
-          GestureDetector(
-            onTap: () => _zoom(img),
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxHeight: 420),
-              child: Image.network(img,
-                  width: double.infinity,
-                  fit: BoxFit.cover,
-                  errorBuilder: (_, __, ___) => const SizedBox(
-                      height: 120, child: Center(child: Icon(Icons.broken_image, size: 40)))),
-            ),
-          ),
-      ]),
+      ),
+    );
+    if (pick == null) return;
+    try {
+      await supabase.from('messages').insert({
+        'conversation_id': pick['id'],
+        'user_id': myId,
+        'username': myName,
+        'content': _shareText(st),
+      });
+      _snack(t('পাঠানো হয়েছে', 'Sent'));
+    } catch (e) {
+      _snack(t('পাঠানো যায়নি: $e', 'Not sent: $e'));
+    }
+  }
+
+  Widget _card(BuildContext context, Map<String, dynamic> st) {
+    final id = st['id'] as String;
+    return _StatusCard(
+      key: ValueKey(id),
+      st: st,
+      reacts: _reacts[id] ?? const [],
+      comments: _cc[id] ?? 0,
+      onReact: (e) => _react(st, e),
+      onComments: () => _openComments(st),
+      onShare: () => _share(st),
+      onDelete: () => _deleteStatus(st),
+      onZoom: _zoom,
+      onReactors: () => _showReactors(st),
     );
   }
 
@@ -523,6 +662,369 @@ class _StatusViewerState extends State<StatusViewer> {
                 style: const TextStyle(color: Colors.white, fontSize: 26, fontWeight: FontWeight.w600)),
           );
         },
+      ),
+    );
+  }
+}
+
+// ---------------- ফিড কার্ড: রিঅ্যাক্ট (বার্স্ট অ্যানিমেশন), কমেন্ট, শেয়ার ----------------
+const _reactionSet = ['🔥', '😍', '😂', '🥹', '🤯', '👏', '🌹'];
+
+class _StatusCard extends StatefulWidget {
+  final Map<String, dynamic> st;
+  final List<Map<String, dynamic>> reacts;
+  final int comments;
+  final void Function(String) onReact;
+  final VoidCallback onComments, onShare, onDelete, onReactors;
+  final void Function(String) onZoom;
+  const _StatusCard({
+    super.key,
+    required this.st,
+    required this.reacts,
+    required this.comments,
+    required this.onReact,
+    required this.onComments,
+    required this.onShare,
+    required this.onDelete,
+    required this.onZoom,
+    required this.onReactors,
+  });
+
+  @override
+  State<_StatusCard> createState() => _StatusCardState();
+}
+
+class _StatusCardState extends State<_StatusCard> {
+  bool _tray = false;
+  String? _burst;
+  int _burstKey = 0;
+
+  String? get _mine {
+    for (final r in widget.reacts) {
+      if (r['user_id'] == myId) return r['emoji'] as String;
+    }
+    return null;
+  }
+
+  void _pick(String e) {
+    final removing = _mine == e;
+    setState(() {
+      _tray = false;
+      if (!removing) {
+        _burst = e;
+        _burstKey++;
+      }
+    });
+    widget.onReact(e);
+  }
+
+  Widget _burstLayer() {
+    final e = _burst!;
+    return Positioned.fill(
+      child: IgnorePointer(
+        child: TweenAnimationBuilder<double>(
+          key: ValueKey(_burstKey),
+          tween: Tween(begin: 0, end: 1),
+          duration: const Duration(milliseconds: 1200),
+          onEnd: () {
+            if (mounted) setState(() => _burst = null);
+          },
+          builder: (context, p, _) => Stack(children: [
+            for (var i = 0; i < 9; i++)
+              Align(
+                alignment: Alignment(
+                  -0.85 + i * 0.21 + math.sin(p * 6 + i) * 0.05,
+                  0.95 - p * (1.5 + (i % 3) * 0.25),
+                ),
+                child: Opacity(
+                  opacity: (1 - p * p).clamp(0.0, 1.0),
+                  child: Transform.scale(
+                    scale: 0.7 + p * 0.9 + (i % 3) * 0.15,
+                    child: m.Text(e, style: const TextStyle(fontSize: 30)),
+                  ),
+                ),
+              ),
+          ]),
+        ),
+      ),
+    );
+  }
+
+  Widget _trayRow() {
+    final mine = _mine;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(10, 0, 10, 8),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+        decoration: BoxDecoration(
+          color: Theme.of(context).colorScheme.surface,
+          borderRadius: BorderRadius.circular(30),
+          boxShadow: const [BoxShadow(blurRadius: 8, color: Colors.black26)],
+        ),
+        child: Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [
+          for (var i = 0; i < _reactionSet.length; i++)
+            TweenAnimationBuilder<double>(
+              tween: Tween(begin: 0, end: 1),
+              duration: Duration(milliseconds: 300 + i * 70),
+              curve: Curves.elasticOut,
+              builder: (context, v, child) => Transform.scale(scale: v, child: child),
+              child: GestureDetector(
+                onTap: () => _pick(_reactionSet[i]),
+                child: Container(
+                  padding: const EdgeInsets.all(5),
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: mine == _reactionSet[i]
+                        ? Theme.of(context).colorScheme.primaryContainer
+                        : Colors.transparent,
+                  ),
+                  child: m.Text(_reactionSet[i], style: const TextStyle(fontSize: 28)),
+                ),
+              ),
+            ),
+        ]),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final st = widget.st;
+    final uid = st['user_id'] as String;
+    final img = st['image_url'] as String?;
+    final txt = (st['text'] as String?) ?? '';
+    final mine = _mine;
+    final counts = <String, int>{};
+    for (final r in widget.reacts) {
+      counts[r['emoji'] as String] = (counts[r['emoji'] as String] ?? 0) + 1;
+    }
+    final top = counts.entries.toList()..sort((a, b) => b.value.compareTo(a.value));
+    final hint = Theme.of(context).hintColor;
+    return Container(
+      margin: const EdgeInsets.only(bottom: 14),
+      decoration: BoxDecoration(color: cardBg(context), borderRadius: BorderRadius.circular(20)),
+      clipBehavior: Clip.antiAlias,
+      child: Stack(children: [
+        Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 10, 4, 6),
+            child: Row(children: [
+              Avatar(nameOf(uid), uid: uid, radius: 20, viewable: true),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  m.Text(uid == myId ? t('তুমি', 'You') : nameOf(uid),
+                      style: const TextStyle(fontWeight: FontWeight.w600)),
+                  m.Text(timeAgo(st['created_at']), style: TextStyle(fontSize: 12, color: hint)),
+                ]),
+              ),
+              if (uid == myId) IconButton(icon: const Icon(Icons.delete_outline), onPressed: widget.onDelete),
+            ]),
+          ),
+          if (txt.isNotEmpty)
+            Padding(
+              padding: EdgeInsets.fromLTRB(14, 0, 14, img != null ? 10 : 12),
+              child: m.Text(txt, style: const TextStyle(fontSize: 16)),
+            ),
+          if (img != null && img.isNotEmpty)
+            GestureDetector(
+              onTap: () => widget.onZoom(img),
+              onDoubleTap: () => _pick('🔥'), // ডাবল ট্যাপে 🔥
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 420),
+                child: Image.network(img,
+                    width: double.infinity,
+                    fit: BoxFit.cover,
+                    errorBuilder: (_, __, ___) =>
+                        const SizedBox(height: 120, child: Center(child: Icon(Icons.broken_image, size: 40)))),
+              ),
+            ),
+          // সারাংশ: রিঅ্যাকশন + কমেন্ট সংখ্যা
+          if (widget.reacts.isNotEmpty || widget.comments > 0)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(14, 8, 14, 0),
+              child: Row(children: [
+                if (widget.reacts.isNotEmpty)
+                  GestureDetector(
+                    onTap: widget.onReactors,
+                    child: Row(children: [
+                      for (final e in top.take(3)) m.Text(e.key, style: const TextStyle(fontSize: 16)),
+                      const SizedBox(width: 4),
+                      m.Text('${widget.reacts.length}', style: TextStyle(color: hint)),
+                    ]),
+                  ),
+                const Spacer(),
+                if (widget.comments > 0)
+                  GestureDetector(
+                    onTap: widget.onComments,
+                    child: m.Text(t('${widget.comments}টি কমেন্ট', '${widget.comments} comments'),
+                        style: TextStyle(color: hint, fontSize: 13)),
+                  ),
+              ]),
+            ),
+          const Divider(height: 14),
+          if (_tray) _trayRow(),
+          Row(children: [
+            Expanded(
+              child: TextButton.icon(
+                onPressed: () => setState(() => _tray = !_tray),
+                icon: m.Text(mine ?? '🤍', style: const TextStyle(fontSize: 18)),
+                label: m.Text(mine == null ? t('রিঅ্যাক্ট', 'React') : t('রিঅ্যাক্ট করেছ', 'Reacted')),
+              ),
+            ),
+            Expanded(
+              child: TextButton.icon(
+                onPressed: widget.onComments,
+                icon: const Icon(Icons.mode_comment_outlined, size: 20),
+                label: m.Text(t('কমেন্ট', 'Comment')),
+              ),
+            ),
+            Expanded(
+              child: TextButton.icon(
+                onPressed: widget.onShare,
+                icon: const Icon(Icons.share_outlined, size: 20),
+                label: m.Text(t('শেয়ার', 'Share')),
+              ),
+            ),
+          ]),
+          const SizedBox(height: 4),
+        ]),
+        if (_burst != null) _burstLayer(),
+      ]),
+    );
+  }
+}
+
+// ---------------- কমেন্ট শিট ----------------
+class _CommentsSheet extends StatefulWidget {
+  final String statusId, ownerId;
+  const _CommentsSheet({required this.statusId, required this.ownerId});
+
+  @override
+  State<_CommentsSheet> createState() => _CommentsSheetState();
+}
+
+class _CommentsSheetState extends State<_CommentsSheet> {
+  final _c = TextEditingController();
+  List<Map<String, dynamic>> _rows = [];
+  bool _loading = true;
+  bool _sending = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    try {
+      final rows = await supabase
+          .from('status_comments')
+          .select()
+          .eq('status_id', widget.statusId)
+          .order('created_at', ascending: true);
+      if (mounted) {
+        setState(() {
+          _rows = [for (final r in rows) Map<String, dynamic>.from(r)];
+          _loading = false;
+        });
+      }
+    } catch (_) {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _send() async {
+    final txt = _c.text.trim();
+    if (txt.isEmpty || _sending) return;
+    setState(() => _sending = true);
+    try {
+      await supabase.from('status_comments').insert({'status_id': widget.statusId, 'user_id': myId, 'text': txt});
+      _c.clear();
+      await _load();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: m.Text(t('কমেন্ট যায়নি: $e', 'Comment failed: $e'))));
+      }
+    }
+    if (mounted) setState(() => _sending = false);
+  }
+
+  Future<void> _del(Map<String, dynamic> r) async {
+    try {
+      await supabase.from('status_comments').delete().eq('id', r['id']);
+      await _load();
+    } catch (_) {}
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: EdgeInsets.only(bottom: MediaQuery.of(context).viewInsets.bottom),
+      child: SizedBox(
+        height: MediaQuery.of(context).size.height * 0.7,
+        child: Column(children: [
+          Padding(
+            padding: const EdgeInsets.all(14),
+            child: m.Text(t('কমেন্ট', 'Comments'),
+                style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700)),
+          ),
+          Expanded(
+            child: _loading
+                ? const Center(child: CircularProgressIndicator())
+                : _rows.isEmpty
+                    ? Center(
+                        child: m.Text(t('প্রথম কমেন্টটা তুমি করো!', 'Be the first to comment!'),
+                            style: TextStyle(color: Theme.of(context).hintColor)))
+                    : ListView.builder(
+                        itemCount: _rows.length,
+                        itemBuilder: (context, i) {
+                          final r = _rows[i];
+                          final u = r['user_id'] as String;
+                          final canDel = u == myId || widget.ownerId == myId;
+                          return ListTile(
+                            leading: Avatar(nameOf(u), uid: u, radius: 18),
+                            title: m.Text(u == myId ? t('তুমি', 'You') : nameOf(u),
+                                style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14)),
+                            subtitle: m.Text((r['text'] as String?) ?? ''),
+                            trailing: canDel
+                                ? IconButton(
+                                    icon: const Icon(Icons.close, size: 18), onPressed: () => _del(r))
+                                : null,
+                          );
+                        },
+                      ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 4, 8, 12),
+            child: Row(children: [
+              Expanded(
+                child: TextField(
+                  controller: _c,
+                  textInputAction: TextInputAction.send,
+                  onSubmitted: (_) => _send(),
+                  decoration: InputDecoration(
+                    hintText: t('কমেন্ট লেখো...', 'Write a comment...'),
+                    filled: true,
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(24), borderSide: BorderSide.none),
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                  ),
+                ),
+              ),
+              IconButton.filled(
+                onPressed: _sending ? null : _send,
+                icon: const Icon(Icons.send),
+              ),
+            ]),
+          ),
+        ]),
       ),
     );
   }
