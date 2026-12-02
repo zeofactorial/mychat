@@ -164,6 +164,12 @@ Future<void> loadProfiles() async {
     for (final r in rows) r['id'] as String: Map<String, dynamic>.from(r)
   };
   try {
+    final ap = await supabase.from('profiles').select('id,avatar_public');
+    for (final r in ap) {
+      profiles[r['id'] as String]?['avatar_public'] = r['avatar_public'];
+    }
+  } catch (_) {}
+  try {
     final st = await supabase.from('profiles').select('id,status');
     for (final r in st) {
       profiles[r['id'] as String]?['status'] = r['status'];

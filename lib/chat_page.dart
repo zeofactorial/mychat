@@ -7,6 +7,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart' hide Text;
 import 'package:flutter/material.dart' as m show Text;
 import 'package:flutter/services.dart';
+import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 import 'package:record/record.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -415,6 +416,61 @@ class _ChatPageState extends State<ChatPage> {
     );
   }
 
+  Future<void> _addMembers() async {
+    final cands = profiles.values.where((p) => !_memberIds.contains(p['id'])).toList();
+    final sel = <String>{};
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => StatefulBuilder(
+        builder: (c, set) => AlertDialog(
+          title: m.Text(t('মেম্বার যোগ করো', 'Add members')),
+          content: SizedBox(
+            width: double.maxFinite,
+            child: cands.isEmpty
+                ? m.Text(t('যোগ করার মতো কেউ নেই', 'No one left to add'))
+                : ListView(shrinkWrap: true, children: [
+                    for (final p in cands)
+                      CheckboxListTile(
+                        value: sel.contains(p['id']),
+                        onChanged: (v) => set(() {
+                          if (v == true) {
+                            sel.add(p['id'] as String);
+                          } else {
+                            sel.remove(p['id']);
+                          }
+                        }),
+                        secondary: Avatar(nameOf(p['id'] as String), uid: p['id'] as String, radius: 18),
+                        title: m.Text(nameOf(p['id'] as String)),
+                      ),
+                  ]),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(c, false), child: m.Text(t('বাতিল', 'Cancel'))),
+            FilledButton(
+              onPressed: sel.isEmpty ? null : () => Navigator.pop(c, true),
+              child: m.Text(t('যোগ করো', 'Add')),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (ok != true) return;
+    try {
+      await supabase.rpc('add_group_members',
+          params: {'cid': widget.conversationId.toString(), 'uids': sel.toList()});
+      await _loadMeta();
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: m.Text(t('মেম্বার যোগ হয়েছে', 'Members added'))));
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: m.Text(t('যোগ করা যায়নি: $e', 'Could not add: $e'))));
+      }
+    }
+  }
+
   void _showMembers() {
     if (!widget.isGroup) return;
     showDialog(
@@ -577,6 +633,7 @@ class _ChatPageState extends State<ChatPage> {
                   builder: (context, on, _) => Avatar(widget.title,
                       uid: widget.otherId,
                       radius: 20,
+                      viewable: !widget.isGroup,
                       group: widget.isGroup,
                       online: !widget.isGroup && on.contains(widget.otherId)),
                 ),
@@ -611,12 +668,16 @@ class _ChatPageState extends State<ChatPage> {
                                 onPicked: (i) => setState(() => _wpShared = i))));
                   } else if (v == 'members') {
                     _showMembers();
+                  } else if (v == 'addmember') {
+                    _addMembers();
                   }
                 },
                 itemBuilder: (_) => [
                   PopupMenuItem(value: 'wallpaper', child: m.Text(t('চ্যাট থিম (দুজনেরই বদলাবে)', 'Chat theme (shared)'))),
                   if (widget.isGroup)
                     PopupMenuItem(value: 'members', child: m.Text(t('মেম্বার', 'Members'))),
+                  if (widget.isGroup)
+                    PopupMenuItem(value: 'addmember', child: m.Text(t('মেম্বার যোগ করো', 'Add member'))),
                 ],
               ),
             ],
@@ -932,15 +993,44 @@ class _VoiceBubbleState extends State<VoiceBubble> {
   }
 }
 
+Future<void> saveImageUrl(BuildContext context, String url) async {
+  final messenger = ScaffoldMessenger.of(context);
+  try {
+    final r = await http.get(Uri.parse(url));
+    if (r.statusCode != 200) throw 'HTTP ${r.statusCode}';
+    final segs = Uri.parse(url).pathSegments;
+    var name = segs.isNotEmpty ? segs.last : 'image.jpg';
+    if (!name.contains('.')) name = '$name.jpg';
+    final path = await FilePicker.platform.saveFile(fileName: name, bytes: r.bodyBytes);
+    if (path != null) {
+      messenger.showSnackBar(SnackBar(content: m.Text(t('ছবি সেভ হয়েছে', 'Photo saved'))));
+    }
+  } catch (e) {
+    messenger.showSnackBar(SnackBar(content: m.Text(t('সেভ হয়নি: $e', 'Could not save: $e'))));
+  }
+}
+
 class ImageViewPage extends StatelessWidget {
   final String url;
-  const ImageViewPage({super.key, required this.url});
+  final bool canSave;
+  const ImageViewPage({super.key, required this.url, this.canSave = true});
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: Colors.black,
-      appBar: AppBar(backgroundColor: Colors.black, foregroundColor: Colors.white),
+      appBar: AppBar(
+        backgroundColor: Colors.black,
+        foregroundColor: Colors.white,
+        actions: [
+          if (canSave)
+            IconButton(
+              tooltip: t('সেভ করো', 'Save'),
+              icon: const Icon(Icons.download),
+              onPressed: () => saveImageUrl(context, url),
+            ),
+        ],
+      ),
       body: Center(
         child: InteractiveViewer(
           child: Image.network(url,

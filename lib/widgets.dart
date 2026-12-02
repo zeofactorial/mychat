@@ -3,7 +3,8 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart' hide Text;
 
 import 'i18n.dart';
-import 'main.dart' show profiles;
+import 'chat_page.dart' show ImageViewPage;
+import 'main.dart' show profiles, myId;
 import 'shapes.dart';
 
 // গাছের পাতার আকৃতি, ৩০ ডিগ্রি বাঁকানো
@@ -37,9 +38,16 @@ class Avatar extends StatelessWidget {
   final bool group;
   final String? uid;
   final String? url;
+  final bool viewable; // ট্যাপ করলে বড় করে দেখা যাবে
 
   const Avatar(this.name,
-      {super.key, this.online = false, this.radius = 24, this.group = false, this.uid, this.url});
+      {super.key,
+      this.online = false,
+      this.radius = 24,
+      this.group = false,
+      this.uid,
+      this.url,
+      this.viewable = false});
 
   Widget _placeholder(ColorScheme scheme) {
     return Container(
@@ -54,6 +62,19 @@ class Avatar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final core = _core(context);
+    if (!viewable || uid == null) return core;
+    final u = profiles[uid]?['avatar_url'];
+    if (u is! String || u.isEmpty) return core;
+    final can = uid == myId || profiles[uid]?['avatar_public'] == true;
+    return GestureDetector(
+      onTap: () => Navigator.push(
+          context, MaterialPageRoute(builder: (_) => ImageViewPage(url: u, canSave: can))),
+      child: core,
+    );
+  }
+
+  Widget _core(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final s = radius * 2;
     String? img = url;

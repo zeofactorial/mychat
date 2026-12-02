@@ -2,6 +2,7 @@ import 'package:flutter/material.dart' hide Text;
 import 'package:flutter/material.dart' as m show Text;
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import 'bg_service.dart';
 import 'i18n.dart';
@@ -136,7 +137,17 @@ class _SettingsHubState extends State<SettingsHub> {
                     context: context,
                     applicationName: 'MyChat',
                     applicationVersion: '1.0',
-                    children: [m.Text(t('একটি সহজ ও পরিচ্ছন্ন চ্যাট অ্যাপ।', 'A simple, clean chat app.'))],
+                    children: [
+                      m.Text(t('একটি সহজ ও পরিচ্ছন্ন চ্যাট অ্যাপ।', 'A simple, clean chat app.')),
+                      const SizedBox(height: 12),
+                      m.Text(t('ডেভেলপারের যোগাযোগ', 'Developer contact'),
+                          style: const TextStyle(fontWeight: FontWeight.w600)),
+                      TextButton.icon(
+                        onPressed: () => launchUrl(Uri.parse('mailto:rajonayed@gmail.com')),
+                        icon: const Icon(Icons.email_outlined),
+                        label: const m.Text('rajonayed@gmail.com'),
+                      ),
+                    ],
                   );
                 }),
                 _row(context, Icons.help_outline, t('সাহায্য ও সহায়তা', 'Help & Support'),
@@ -337,6 +348,27 @@ class PrivacyPage extends StatelessWidget {
       title: t('প্রাইভেসি', 'Privacy'),
       children: [
         _sectionCard(context, [
+          StatefulBuilder(
+            builder: (context, set) => SwitchListTile(
+              secondary: const Icon(Icons.photo_camera_back_outlined),
+              title: m.Text(t('প্রোফাইল ছবি সেভ করতে দাও', 'Allow saving my profile photo')),
+              subtitle: m.Text(t('বন্ধ থাকলে অন্যরা ছবি বড় করে দেখতে পারবে, কিন্তু সেভ করতে পারবে না',
+                  'If off, others can view your photo but cannot save it')),
+              value: profiles[myId]?['avatar_public'] == true,
+              onChanged: (x) async {
+                profiles[myId] = {...?profiles[myId], 'avatar_public': x};
+                set(() {});
+                try {
+                  await supabase.from('profiles').update({'avatar_public': x}).eq('id', myId);
+                } catch (e) {
+                  if (context.mounted) {
+                    ScaffoldMessenger.of(context)
+                        .showSnackBar(SnackBar(content: m.Text('$e')));
+                  }
+                }
+              },
+            ),
+          ),
           ValueListenableBuilder<bool>(
             valueListenable: privRead,
             builder: (context, v, _) => SwitchListTile(

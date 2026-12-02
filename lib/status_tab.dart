@@ -7,6 +7,7 @@ import 'package:flutter/material.dart' as m show Text;
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'backup.dart';
+import 'chat_page.dart' show ImageViewPage, saveImageUrl;
 import 'i18n.dart';
 import 'main.dart';
 import 'settings_page.dart' show mimeOf;
@@ -143,21 +144,7 @@ class _StatusTabState extends State<StatusTab> {
   }
 
   void _zoom(String url) {
-    showDialog(
-      context: context,
-      builder: (_) => Dialog.fullscreen(
-        backgroundColor: Colors.black,
-        child: Stack(children: [
-          Positioned.fill(child: InteractiveViewer(child: Image.network(url, fit: BoxFit.contain))),
-          SafeArea(
-            child: IconButton(
-              icon: const Icon(Icons.close, color: Colors.white),
-              onPressed: () => Navigator.pop(context),
-            ),
-          ),
-        ]),
-      ),
-    );
+    Navigator.push(context, MaterialPageRoute(builder: (_) => ImageViewPage(url: url)));
   }
 
   // ফেসবুকের মতো ফিড কার্ড
@@ -173,7 +160,7 @@ class _StatusTabState extends State<StatusTab> {
         Padding(
           padding: const EdgeInsets.fromLTRB(12, 10, 4, 6),
           child: Row(children: [
-            Avatar(nameOf(uid), uid: uid, radius: 20),
+            Avatar(nameOf(uid), uid: uid, radius: 20, viewable: true),
             const SizedBox(width: 10),
             Expanded(
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -488,7 +475,15 @@ class _StatusViewerState extends State<StatusViewer> {
           ),
           m.Text('${_i + 1}/${_items.length}', style: const TextStyle(fontSize: 13, color: Colors.white70)),
         ]),
-        actions: [if (mine) IconButton(icon: const Icon(Icons.delete_outline), onPressed: _delete)],
+        actions: [
+          if ((_items[_i]['image_url'] as String?)?.isNotEmpty == true)
+            IconButton(
+              tooltip: t('সেভ করো', 'Save'),
+              icon: const Icon(Icons.download),
+              onPressed: () => saveImageUrl(context, _items[_i]['image_url'] as String),
+            ),
+          if (mine) IconButton(icon: const Icon(Icons.delete_outline), onPressed: _delete),
+        ],
       ),
       body: PageView.builder(
         controller: _pc,
