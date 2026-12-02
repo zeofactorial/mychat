@@ -1,6 +1,6 @@
 import 'dart:convert';
 
-import 'package:flutter/material.dart' show ThemeMode;
+import 'package:flutter/material.dart' show ThemeMode, ValueNotifier;
 import 'package:google_sign_in/google_sign_in.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
@@ -17,6 +17,26 @@ class Backup {
   static const _scope = 'https://www.googleapis.com/auth/drive.appdata';
   static const _name = 'mychat_backup.json';
   static final GoogleSignIn _gs = GoogleSignIn(scopes: [_scope]);
+
+  /// ব্যাকআপ পারমিশন দেওয়া থাকলে true — স্ট্যাটাস ফিচার তখনই খোলে।
+  static final ValueNotifier<bool> enabled = ValueNotifier<bool>(false);
+
+  static Future<void> init() async {
+    final p = await SharedPreferences.getInstance();
+    enabled.value = p.getBool('backup_enabled') == true;
+  }
+
+  static Future<void> reset() async {
+    final p = await SharedPreferences.getInstance();
+    await p.remove('backup_enabled');
+    await p.remove('last_backup');
+    enabled.value = false;
+  }
+
+  /// পারমিশন চাওয়া + প্রথম ব্যাকআপ নেওয়া
+  static Future<void> enable() async {
+    await backupNow();
+  }
 
   static Future<Map<String, String>> _headers() async {
     var a = await _gs.signInSilently();
@@ -101,6 +121,8 @@ class Backup {
     });
     await _upload(h, data);
     await p.setInt('last_backup', DateTime.now().millisecondsSinceEpoch);
+    await p.setBool('backup_enabled', true);
+    enabled.value = true;
     return msgs.length;
   }
 

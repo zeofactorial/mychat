@@ -26,6 +26,7 @@ Future<void> main() async {
   await Supabase.initialize(url: supabaseUrl, anonKey: supabaseKey);
   await loadSettings();
   await loadUiPrefs();
+  await Backup.init();
   await initFcm();
   await configureBgService();
   Backup.autoIfDue();
@@ -112,6 +113,7 @@ Future<void> doLogout() async {
       }
     }
   } catch (_) {}
+  await Backup.reset();
   await supabase.auth.signOut();
 }
 
@@ -490,6 +492,34 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     await _loadConvs();
     _touchSeen();
     startBgIfEnabled();
+    _askBackup();
+  }
+
+  // স্ট্যাটাস ফিচারের জন্য অ্যাপ নিজেই ব্যাকআপ পারমিশন চায়
+  Future<void> _askBackup() async {
+    if (Backup.enabled.value || !mounted) return;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: m.Text(t('ব্যাকআপ পারমিশন', 'Backup permission')),
+        content: m.Text(t(
+            'স্ট্যাটাস দেখা ও দেওয়ার জন্য ব্যাকআপ চালু করতে হবে। তোমার Google Drive-এ ব্যাকআপ রাখার অনুমতি দেবে?',
+            'Backup must be enabled to view and post Status. Allow saving backup to your Google Drive?')),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c, false), child: m.Text(t('পরে', 'Later'))),
+          FilledButton(onPressed: () => Navigator.pop(c, true), child: m.Text(t('অনুমতি দাও', 'Allow'))),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    try {
+      await Backup.enable();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: m.Text(t('ব্যাকআপ হয়নি: $e', 'Backup failed: $e'))));
+      }
+    }
   }
 
   Future<void> _setupPush() async {

@@ -10,6 +10,8 @@ import 'settings_page.dart';
 import 'themes.dart';
 import 'widgets.dart';
 
+export 'status_tab.dart';
+
 // ---------------- সাধারণ UI সাহায্যকারী ----------------
 Color cardBg(BuildContext c) =>
     Theme.of(c).brightness == Brightness.dark ? const Color(0xFF1A2623) : Colors.white;
@@ -448,94 +450,62 @@ class HelpPage extends StatelessWidget {
   }
 }
 
-// ---------------- স্ট্যাটাস ট্যাব ----------------
-class StatusTab extends StatefulWidget {
-  const StatusTab({super.key});
+// ---------------- শেয়ারড চ্যাট থিম (দুজনেরই বদলায়) ----------------
+class ChatThemePage extends StatefulWidget {
+  final String conversationId;
+  final int current;
+  final void Function(int) onPicked;
+  const ChatThemePage({super.key, required this.conversationId, required this.current, required this.onPicked});
 
   @override
-  State<StatusTab> createState() => _StatusTabState();
+  State<ChatThemePage> createState() => _ChatThemePageState();
 }
 
-class _StatusTabState extends State<StatusTab> {
-  late final TextEditingController _c =
-      TextEditingController(text: (profiles[myId]?['status'] as String?) ?? '');
+class _ChatThemePageState extends State<ChatThemePage> {
+  late int _sel = widget.current;
 
-  Future<void> _save([String? v]) async {
-    final s = (v ?? _c.text).trim();
-    if (v != null) _c.text = s;
+  Future<void> _pick(int i) async {
     try {
-      await supabase.from('profiles').update({'status': s}).eq('id', myId);
-      profiles[myId]?['status'] = s;
-      if (mounted) {
-        setState(() {});
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: m.Text(t('স্ট্যাটাস সেভ হয়েছে', 'Status saved'))));
-      }
+      await supabase.rpc('set_chat_theme', params: {'cid': widget.conversationId, 'wp': i});
+      setState(() => _sel = i);
+      widget.onPicked(i);
     } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: m.Text(t('সেভ হয়নি: $e', 'Not saved: $e'))));
-      }
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: m.Text(t('থিম বদলানো যায়নি: $e', 'Could not change theme: $e'))));
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final presets = [
-      t('উপলব্ধ', 'Available'),
-      t('ব্যস্ত', 'Busy'),
-      t('ক্লাসে', 'At school'),
-      t('ঘুমাচ্ছি', 'Sleeping'),
-      'Hey there! 👋',
-    ];
-    final others = profiles.values
-        .where((p) => p['id'] != myId && ((p['status'] as String?) ?? '').isNotEmpty)
-        .toList();
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    return _SubPage(
+      title: t('চ্যাট থিম', 'Chat Theme'),
       children: [
-        Padding(
-          padding: const EdgeInsets.symmetric(vertical: 12),
-          child: m.Text(t('স্ট্যাটাস', 'Status'),
-              style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w700)),
-        ),
-        Container(
-          padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(color: cardBg(context), borderRadius: BorderRadius.circular(20)),
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Row(children: [
-              Avatar(myName, uid: myId, radius: 26),
-              const SizedBox(width: 12),
-              Expanded(
-                child: TextField(
-                  controller: _c,
-                  decoration: InputDecoration(
-                    hintText: t('তোমার স্ট্যাটাস লেখো', 'Write your status'),
-                    border: InputBorder.none,
+        m.Text(t('এই থিম এই চ্যাটের দুজনের কাছেই বদলে যাবে।', 'This theme changes for everyone in this chat.'),
+            style: TextStyle(color: Theme.of(context).hintColor)),
+        const SizedBox(height: 14),
+        Wrap(spacing: 14, runSpacing: 14, children: [
+          for (var i = 0; i < wallpapers.length; i++)
+            GestureDetector(
+              onTap: () => _pick(i),
+              child: Column(children: [
+                Container(
+                  width: 86,
+                  height: 110,
+                  decoration: BoxDecoration(
+                    color: dark ? wallpapers[i].$3 : wallpapers[i].$2,
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(
+                        color: i == _sel ? Theme.of(context).colorScheme.primary : Colors.black12,
+                        width: i == _sel ? 3 : 1),
                   ),
-                  onSubmitted: (_) => _save(),
                 ),
-              ),
-              IconButton.filled(onPressed: () => _save(), icon: const Icon(Icons.check)),
-            ]),
-            const SizedBox(height: 8),
-            Wrap(spacing: 8, children: [
-              for (final p in presets) ActionChip(label: m.Text(p), onPressed: () => _save(p)),
-            ]),
-          ]),
-        ),
-        const SizedBox(height: 16),
-        m.Text(t('কন্টাক্ট', 'Contacts'), style: Theme.of(context).textTheme.titleMedium),
-        const SizedBox(height: 8),
-        if (others.isEmpty)
-          m.Text(t('এখনো কেউ স্ট্যাটাস দেয়নি।', 'No one has set a status yet.'),
-              style: TextStyle(color: Theme.of(context).hintColor)),
-        for (final p in others)
-          ListTile(
-            leading: Avatar(p['username'] as String, uid: p['id'] as String, radius: 22),
-            title: m.Text(p['username'] as String),
-            subtitle: m.Text((p['status'] as String?) ?? ''),
-          ),
+                const SizedBox(height: 4),
+                m.Text(wallpapers[i].$1, style: const TextStyle(fontSize: 12)),
+              ]),
+            ),
+        ]),
       ],
     );
   }

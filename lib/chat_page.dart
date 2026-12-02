@@ -86,6 +86,8 @@ class _ChatPageState extends State<ChatPage> {
   Timer? _recTimer;
   final _rec = AudioRecorder();
   int _lastUnreadMarked = -1;
+  int? _wpShared; // দুজনের জন্য শেয়ারড থিম
+  Timer? _wpTimer;
 
   @override
   void initState() {
@@ -102,6 +104,16 @@ class _ChatPageState extends State<ChatPage> {
       if (h != _hasText) setState(() => _hasText = h);
     });
     _loadMeta();
+    _loadTheme();
+    _wpTimer = Timer.periodic(const Duration(seconds: 4), (_) => _loadTheme());
+  }
+
+  Future<void> _loadTheme() async {
+    try {
+      final v = await supabase.rpc('get_chat_theme', params: {'cid': widget.conversationId.toString()});
+      final n = v is int ? v : null;
+      if (n != _wpShared && mounted) setState(() => _wpShared = n);
+    } catch (_) {}
   }
 
   Future<void> _loadMeta() async {
@@ -127,6 +139,7 @@ class _ChatPageState extends State<ChatPage> {
   @override
   void dispose() {
     if (openConversationId == widget.conversationId) openConversationId = null;
+    _wpTimer?.cancel();
     _recTimer?.cancel();
     _rec.dispose();
     _controller.dispose();
@@ -464,12 +477,23 @@ class _ChatPageState extends State<ChatPage> {
       ]);
     }
     return Row(children: [
-      IconButton(
-        icon: _uploading
-            ? const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2))
-            : const Icon(Icons.attach_file),
-        onPressed: _uploading ? null : _attachSheet,
-      ),
+      if (_uploading)
+        const Padding(
+          padding: EdgeInsets.all(12),
+          child: SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2)),
+        )
+      else if (!_hasText && _editing == null) ...[
+        IconButton(
+          tooltip: t('ছবি', 'Photo'),
+          icon: const Icon(Icons.image_outlined),
+          onPressed: () => _pick(FileType.image, 'image'),
+        ),
+        IconButton(
+          tooltip: t('ফাইল', 'File'),
+          icon: const Icon(Icons.attach_file),
+          onPressed: () => _pick(FileType.any, 'file'),
+        ),
+      ],
       Expanded(
         child: Container(
           padding: const EdgeInsets.only(left: 16, right: 4),
@@ -539,7 +563,10 @@ class _ChatPageState extends State<ChatPage> {
       builder: (context, _, __) => ValueListenableBuilder<int>(
         valueListenable: wallpaperIdx,
         builder: (context, wp, ___) => Scaffold(
-          backgroundColor: dark ? wallpapers[wp].$3 : wallpapers[wp].$2,
+          backgroundColor: () {
+            final w = wallpapers[(_wpShared ?? wp).clamp(0, wallpapers.length - 1).toInt()];
+            return dark ? w.$3 : w.$2;
+          }(),
           appBar: AppBar(
             titleSpacing: 0,
             title: InkWell(
@@ -575,13 +602,19 @@ class _ChatPageState extends State<ChatPage> {
               PopupMenuButton<String>(
                 onSelected: (v) {
                   if (v == 'wallpaper') {
-                    Navigator.push(context, MaterialPageRoute(builder: (_) => const WallpaperPage()));
+                    Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                            builder: (_) => ChatThemePage(
+                                conversationId: widget.conversationId.toString(),
+                                current: _wpShared ?? wallpaperIdx.value,
+                                onPicked: (i) => setState(() => _wpShared = i))));
                   } else if (v == 'members') {
                     _showMembers();
                   }
                 },
                 itemBuilder: (_) => [
-                  PopupMenuItem(value: 'wallpaper', child: m.Text(t('চ্যাট ওয়ালপেপার', 'Chat Wallpaper'))),
+                  PopupMenuItem(value: 'wallpaper', child: m.Text(t('চ্যাট থিম (দুজনেরই বদলাবে)', 'Chat theme (shared)'))),
                   if (widget.isGroup)
                     PopupMenuItem(value: 'members', child: m.Text(t('মেম্বার', 'Members'))),
                 ],
