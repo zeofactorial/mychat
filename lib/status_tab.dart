@@ -9,6 +9,7 @@ import 'backup.dart';
 import 'i18n.dart';
 import 'main.dart';
 import 'settings_page.dart' show mimeOf;
+import 'themes.dart';
 import 'ui_tabs.dart';
 import 'widgets.dart';
 
