@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:google_fonts/google_fonts.dart';
 
 class AppColorTheme {
   final String name;
@@ -10,7 +11,7 @@ class AppColorTheme {
 }
 
 const colorThemes = <AppColorTheme>[
-  AppColorTheme('Teal', Color(0xFF009688), Color(0xFF26C6DA), Color(0xFFF1FAF8)),
+  AppColorTheme('Teal', Color(0xFF087F72), Color(0xFF0FA897), Color(0xFFF2FAF8)),
   AppColorTheme('Messenger', Color(0xFF0084FF), Color(0xFFA033FF), Color(0xFFEFF5FF)),
   AppColorTheme('Sunset', Color(0xFFFF7A18), Color(0xFFFF2E93), Color(0xFFFFF4EA)),
   AppColorTheme('Ocean', Color(0xFF00B4DB), Color(0xFF0066FF), Color(0xFFE9F9FF)),
@@ -26,9 +27,34 @@ AppColorTheme get curColor => colorThemes[appColor.value.clamp(0, colorThemes.le
 ThemeData buildTheme(Brightness b) {
   final a = curColor;
   final dark = b == Brightness.dark;
-  return ThemeData(
-    useMaterial3: true,
-    colorScheme: ColorScheme.fromSeed(seedColor: a.c1, brightness: b),
-    scaffoldBackgroundColor: dark ? const Color(0xFF12141C) : a.bgA,
+  final scheme = ColorScheme.fromSeed(seedColor: a.c1, brightness: b).copyWith(primary: a.c1);
+  final base = ThemeData(useMaterial3: true, colorScheme: scheme);
+  final text = GoogleFonts.interTextTheme(base.textTheme)
+      .apply(fontFamilyFallback: [GoogleFonts.notoSansBengali().fontFamily!]);
+  final card = dark ? const Color(0xFF1A2623) : Colors.white;
+  return base.copyWith(
+    textTheme: text,
+    scaffoldBackgroundColor: dark ? const Color(0xFF0F1715) : a.bgA,
+    appBarTheme: AppBarTheme(
+      backgroundColor: dark ? const Color(0xFF0F1715) : a.bgA,
+      surfaceTintColor: Colors.transparent,
+      elevation: 0,
+      scrolledUnderElevation: 0,
+      centerTitle: false,
+      titleTextStyle: text.titleLarge?.copyWith(fontWeight: FontWeight.w600),
+    ),
+    navigationBarTheme: NavigationBarThemeData(
+      backgroundColor: card,
+      surfaceTintColor: Colors.transparent,
+      elevation: 0,
+      indicatorColor: a.c1.withAlpha(dark ? 70 : 36),
+    ),
+    floatingActionButtonTheme: FloatingActionButtonThemeData(
+      backgroundColor: a.c1,
+      foregroundColor: Colors.white,
+      elevation: 0,
+      shape: const CircleBorder(),
+    ),
+    bottomSheetTheme: BottomSheetThemeData(backgroundColor: card, surfaceTintColor: Colors.transparent),
   );
 }

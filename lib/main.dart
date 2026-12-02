@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart' hide Text;
 import 'package:flutter/material.dart' as m show Text;
 import 'package:flutter/services.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
@@ -17,12 +18,14 @@ import 'requests_page.dart';
 import 'search_page.dart';
 import 'settings_page.dart';
 import 'themes.dart';
+import 'ui_tabs.dart';
 import 'widgets.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await Supabase.initialize(url: supabaseUrl, anonKey: supabaseKey);
   await loadSettings();
+  await loadUiPrefs();
   await initFcm();
   await configureBgService();
   Backup.autoIfDue();
@@ -117,6 +120,12 @@ Future<void> loadProfiles() async {
   profiles = {
     for (final r in rows) r['id'] as String: Map<String, dynamic>.from(r)
   };
+  try {
+    final st = await supabase.from('profiles').select('id,status');
+    for (final r in st) {
+      profiles[r['id'] as String]?['status'] = r['status'];
+    }
+  } catch (_) {}
 }
 
 String nameOf(String? id) => (profiles[id]?['username'] as String?) ?? t('ইউজার', 'User');
@@ -457,11 +466,15 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   StreamSubscription<String>? _tokenSub;
   List<Map<String, dynamic>> _convs = [];
   bool _loading = true;
+  Set<String> _pins = {};
+  int _tab = 0;
+  String _q = '';
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _loadPins();
     _init();
   }
 
@@ -567,6 +580,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   Future<void> _touchSeen() async {
+    if (!privSeen.value) return;
     try {
       await supabase
           .from('profiles')
@@ -651,59 +665,16 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     super.dispose();
   }
 
-  Widget _peopleStrip() {
-    return ValueListenableBuilder<Set<String>>(
-      valueListenable: onlineUsers,
-      builder: (context, online, _) {
-        final others = profiles.values
-            .where((p) => p['id'] != myId && online.contains(p['id']))
-            .toList()
-          ..sort((a, b) =>
-              (a['username'] as String).compareTo(b['username'] as String));
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
-              child: m.Text(
-                  t('${others.length} জন অনলাইনে', '${others.length} online'),
-                  style: Theme.of(context).textTheme.labelLarge),
-            ),
-            SizedBox(
-              height: 92,
-              child: others.isEmpty
-                  ? const Center(child: Text('এখন কেউ অনলাইনে নেই'))
-                  : ListView.builder(
-                      scrollDirection: Axis.horizontal,
-                      padding: const EdgeInsets.symmetric(horizontal: 8),
-                      itemCount: others.length,
-                      itemBuilder: (context, i) {
-                        final p = others[i];
-                        final name = p['username'] as String;
-                        return InkWell(
-                          onTap: () => _startOrRequest(p['id'] as String),
-                          child: Container(
-                            width: 72,
-                            padding: const EdgeInsets.all(6),
-                            child: Column(
-                              children: [
-                                Avatar(name, uid: p['id'] as String, online: true, radius: 22),
-                                const SizedBox(height: 4),
-                                m.Text(name,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(fontSize: 12)),
-                              ],
-                            ),
-                          ),
-                        );
-                      },
-                    ),
-            ),
-          ],
-        );
-      },
-    );
+  Future<void> _loadPins() async {
+    final p = await SharedPreferences.getInstance();
+    if (mounted) setState(() => _pins = (p.getStringList('pins') ?? <String>[]).toSet());
+  }
+
+  Future<void> _togglePin(String id) async {
+    setState(() => _pins.contains(id) ? _pins.remove(id) : _pins.add(id));
+    final p = await SharedPreferences.getInstance();
+    await p.setStringList('pins', _pins.toList());
+    _snack(_pins.contains(id) ? t('চ্যাট পিন করা হয়েছে', 'Chat pinned') : t('পিন সরানো হয়েছে', 'Chat unpinned'));
   }
 
   Future<void> _search() async {
@@ -739,97 +710,267 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
   }
 
-  @override
-  Widget build(BuildContext context) {
-    // শুধু যাদের সাথে মেসেজ হয়েছে (বা গ্রুপ) তারাই তালিকায় থাকবে
-    final visible = _convs
-        .where((c) =>
-            c['is_group'] == true ||
-            c['last_content'] != null ||
-            c['last_deleted'] == true)
+  Widget _sectionHeader(IconData icon, String title) => Padding(
+        padding: const EdgeInsets.fromLTRB(20, 18, 20, 4),
+        child: Row(children: [
+          Icon(icon, size: 18, color: Theme.of(context).colorScheme.primary),
+          const SizedBox(width: 8),
+          m.Text(title, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
+        ]),
+      );
+
+  Widget _tile(Map<String, dynamic> c) {
+    final isGroup = c['is_group'] == true;
+    final name = (c['name'] as String?) ?? t('চ্যাট', 'Chat');
+    final last = c['last_deleted'] == true
+        ? t('মেসেজ মুছে ফেলা হয়েছে', 'Message deleted')
+        : (c['last_content'] as String?) ?? t('নতুন চ্যাট', 'New chat');
+    final pinned = _pins.contains(c['id']);
+    final hint = Theme.of(context).hintColor;
+    return ValueListenableBuilder<Set<String>>(
+      valueListenable: onlineUsers,
+      builder: (context, on, _) => InkWell(
+        onTap: () => _openChat(c),
+        onLongPress: () => _togglePin(c['id'] as String),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 9),
+          child: Row(children: [
+            Avatar(name,
+                uid: c['other_id'] as String?,
+                group: isGroup,
+                online: !isGroup && on.contains(c['other_id']),
+                radius: 28),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                m.Text(name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600)),
+                const SizedBox(height: 2),
+                m.Text(last, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: hint)),
+              ]),
+            ),
+            const SizedBox(width: 8),
+            Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
+              m.Text(fmtShort(c['last_at']), style: TextStyle(fontSize: 12, color: hint)),
+              if (pinned) Icon(Icons.star, size: 16, color: Theme.of(context).colorScheme.primary),
+            ]),
+          ]),
+        ),
+      ),
+    );
+  }
+
+  void _onlineSheet(List<Map<String, dynamic>> others) {
+    showModalBottomSheet(
+      context: context,
+      builder: (_) => SafeArea(
+        child: ListView(shrinkWrap: true, children: [
+          for (final p in others)
+            ListTile(
+              leading: Avatar(p['username'] as String, uid: p['id'] as String, online: true),
+              title: m.Text(p['username'] as String),
+              onTap: () {
+                Navigator.pop(context);
+                _startOrRequest(p['id'] as String);
+              },
+            ),
+        ]),
+      ),
+    );
+  }
+
+  Widget _onlineCard() {
+    return ValueListenableBuilder<Set<String>>(
+      valueListenable: onlineUsers,
+      builder: (context, online, _) {
+        final others = profiles.values
+            .where((p) => p['id'] != myId && online.contains(p['id']))
+            .toList()
+          ..sort((a, b) => (a['username'] as String).compareTo(b['username'] as String));
+        return Container(
+          margin: const EdgeInsets.fromLTRB(16, 14, 16, 0),
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(color: softPrimary(context), borderRadius: BorderRadius.circular(18)),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            InkWell(
+              onTap: others.isEmpty ? null : () => _onlineSheet(others),
+              child: Row(children: [
+                Expanded(
+                  child: m.Text('${t('এখন অনলাইনে', 'Online Now')} • ${others.length}',
+                      style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+                ),
+                const Icon(Icons.chevron_right),
+              ]),
+            ),
+            const SizedBox(height: 10),
+            if (others.isEmpty)
+              m.Text(t('এখন কেউ অনলাইনে নেই', 'Nobody is online right now'),
+                  style: TextStyle(color: Theme.of(context).hintColor))
+            else
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(children: [
+                  for (final p in others)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 12),
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(30),
+                        onTap: () => _startOrRequest(p['id'] as String),
+                        child: Avatar(p['username'] as String, uid: p['id'] as String, online: true, radius: 26),
+                      ),
+                    ),
+                ]),
+              ),
+          ]),
+        );
+      },
+    );
+  }
+
+  Widget _title(String text, {List<Widget> actions = const []}) => Padding(
+        padding: const EdgeInsets.fromLTRB(20, 12, 8, 4),
+        child: Row(children: [
+          Expanded(
+            child: m.Text(text,
+                style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w700)),
+          ),
+          ...actions,
+        ]),
+      );
+
+  Widget _chatsTab(List<Map<String, dynamic>> visible) {
+    final q = _q.trim().toLowerCase();
+    final list = visible
+        .where((c) => q.isEmpty || ((c['name'] as String?) ?? '').toLowerCase().contains(q))
         .toList();
-    return ValueListenableBuilder<String>(
-      valueListenable: appLang,
-      builder: (context, _, __) => Scaffold(
-        appBar: AppBar(
-          title: const Text('MyChat'),
-          actions: [
+    final pinned = list.where((c) => _pins.contains(c['id'])).toList();
+    final recent = list.where((c) => !_pins.contains(c['id'])).toList();
+    return RefreshIndicator(
+      onRefresh: _loadConvs,
+      child: ListView(
+        padding: const EdgeInsets.only(bottom: 90),
+        children: [
+          _title('MyChat', actions: [
             IconButton(
               tooltip: t('নোটিফিকেশন', 'Notifications'),
               onPressed: _openRequests,
               icon: Badge(
                 isLabelVisible: _reqCount > 0,
                 label: m.Text('$_reqCount'),
-                child: const Icon(Icons.notifications),
+                child: const Icon(Icons.notifications_none),
               ),
             ),
-            IconButton(
-              icon: const Icon(Icons.search),
-              tooltip: t('ইউজারনেম খোঁজো', 'Find a username'),
-              onPressed: _search,
-            ),
-            IconButton(
-              icon: const Icon(Icons.settings),
-              tooltip: t('সেটিংস', 'Settings'),
-              onPressed: () async {
-                await Navigator.push(context,
-                    MaterialPageRoute(builder: (_) => const SettingsPage()));
-                setState(() {});
+            IconButton(icon: const Icon(Icons.search), onPressed: _search),
+            PopupMenuButton<String>(
+              onSelected: (v) {
+                if (v == 'group') _newGroup();
+                if (v == 'settings') setState(() => _tab = 3);
               },
+              itemBuilder: (_) => [
+                PopupMenuItem(value: 'group', child: m.Text(t('নতুন গ্রুপ', 'New group'))),
+                PopupMenuItem(value: 'settings', child: m.Text(t('সেটিংস', 'Settings'))),
+              ],
             ),
+          ]),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+            child: TextField(
+              onChanged: (v) => setState(() => _q = v),
+              decoration: InputDecoration(
+                hintText: t('চ্যাট খোঁজো...', 'Search chats...'),
+                prefixIcon: const Icon(Icons.search),
+                filled: true,
+                fillColor: cardBg(context),
+                contentPadding: const EdgeInsets.symmetric(vertical: 14),
+                border: OutlineInputBorder(borderRadius: BorderRadius.circular(18), borderSide: BorderSide.none),
+              ),
+            ),
+          ),
+          _onlineCard(),
+          if (pinned.isNotEmpty) ...[
+            _sectionHeader(Icons.push_pin, t('পিন করা চ্যাট', 'Pinned Chats')),
+            for (final c in pinned) _tile(c),
           ],
+          _sectionHeader(Icons.access_time, t('সাম্প্রতিক চ্যাট', 'Recent Chats')),
+          if (recent.isEmpty)
+            Padding(
+              padding: const EdgeInsets.all(24),
+              child: m.Text(
+                  t('এখনো কোনো চ্যাট নেই।\nসার্চ আইকনে ইউজারনেম লিখে চ্যাট শুরু করো, অথবা অনলাইনে থাকা কারো ছবিতে চাপো।',
+                      'No chats yet.\nSearch a username, or tap someone who is online.'),
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: Theme.of(context).hintColor)),
+            )
+          else
+            for (final c in recent) _tile(c),
+        ],
+      ),
+    );
+  }
+
+  Widget _groupsTab(List<Map<String, dynamic>> visible) {
+    final groups = visible.where((c) => c['is_group'] == true).toList();
+    return ListView(
+      padding: const EdgeInsets.only(bottom: 90),
+      children: [
+        _title(t('গ্রুপ', 'Groups')),
+        if (groups.isEmpty)
+          Padding(
+            padding: const EdgeInsets.all(24),
+            child: m.Text(t('এখনো কোনো গ্রুপ নেই। নিচের বাটনে চেপে নতুন গ্রুপ বানাও।',
+                'No groups yet. Tap the button below to create one.'),
+                textAlign: TextAlign.center, style: TextStyle(color: Theme.of(context).hintColor)),
+          ),
+        for (final c in groups) _tile(c),
+      ],
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    // শুধু যাদের সাথে মেসেজ হয়েছে (বা গ্রুপ) তারাই তালিকায় থাকবে
+    final visible = _convs
+        .where((c) =>
+            c['is_group'] == true || c['last_content'] != null || c['last_deleted'] == true)
+        .toList();
+    return ValueListenableBuilder<String>(
+      valueListenable: appLang,
+      builder: (context, _, __) => Scaffold(
+        body: SafeArea(
+          child: IndexedStack(index: _tab, children: [
+            _loading ? const Center(child: CircularProgressIndicator()) : _chatsTab(visible),
+            _groupsTab(visible),
+            const StatusTab(),
+            const SettingsHub(),
+          ]),
         ),
-        floatingActionButton: FloatingActionButton.extended(
-          onPressed: _newGroup,
-          icon: const Icon(Icons.group_add),
-          label: m.Text(t('নতুন গ্রুপ', 'New group')),
-        ),
-        body: Column(
-          children: [
-            _peopleStrip(),
-            const Divider(height: 1),
-            Expanded(
-              child: _loading
-                  ? const Center(child: CircularProgressIndicator())
-                  : visible.isEmpty
-                      ? Center(
-                          child: Padding(
-                          padding: const EdgeInsets.all(24),
-                          child: m.Text(
-                              t('এখনো কোনো চ্যাট নেই।\nউপরের সার্চ আইকনে ইউজারনেম লিখে চ্যাট শুরু করো, অথবা অনলাইনে থাকা কারো নামে চাপো।',
-                                  'No chats yet.\nSearch a username with the search icon, or tap someone who is online.'),
-                              textAlign: TextAlign.center),
-                        ))
-                      : RefreshIndicator(
-                          onRefresh: _loadConvs,
-                          child: ListView.builder(
-                            itemCount: visible.length,
-                            itemBuilder: (context, i) {
-                              final c = visible[i];
-                              final isGroup = c['is_group'] == true;
-                              final name = (c['name'] as String?) ?? t('চ্যাট', 'Chat');
-                              final last = c['last_deleted'] == true
-                                  ? t('মেসেজ মুছে ফেলা হয়েছে', 'Message deleted')
-                                  : (c['last_content'] as String?) ?? t('নতুন চ্যাট', 'New chat');
-                              return ValueListenableBuilder<Set<String>>(
-                                valueListenable: onlineUsers,
-                                builder: (context, on, _) => ListTile(
-                                  leading: Avatar(name,
-                                      uid: c['other_id'] as String?,
-                                      group: isGroup,
-                                      online: !isGroup && on.contains(c['other_id'])),
-                                  title: m.Text(name),
-                                  subtitle: m.Text(last,
-                                      maxLines: 1, overflow: TextOverflow.ellipsis),
-                                  trailing: m.Text(fmtShort(c['last_at']),
-                                      style: Theme.of(context).textTheme.bodySmall),
-                                  onTap: () => _openChat(c),
-                                ),
-                              );
-                            },
-                          ),
-                        ),
-            ),
+        floatingActionButton: _tab == 0
+            ? FloatingActionButton(onPressed: _search, child: const Icon(Icons.edit))
+            : _tab == 1
+                ? FloatingActionButton(onPressed: _newGroup, child: const Icon(Icons.group_add))
+                : null,
+        bottomNavigationBar: NavigationBar(
+          selectedIndex: _tab,
+          onDestinationSelected: (i) => setState(() => _tab = i),
+          destinations: [
+            NavigationDestination(
+                icon: const Icon(Icons.chat_bubble_outline),
+                selectedIcon: const Icon(Icons.chat_bubble),
+                label: t('চ্যাট', 'Chats')),
+            NavigationDestination(
+                icon: const Icon(Icons.groups_outlined),
+                selectedIcon: const Icon(Icons.groups),
+                label: t('গ্রুপ', 'Groups')),
+            NavigationDestination(
+                icon: const Icon(Icons.schedule),
+                selectedIcon: const Icon(Icons.schedule),
+                label: t('স্ট্যাটাস', 'Status')),
+            NavigationDestination(
+                icon: const Icon(Icons.settings_outlined),
+                selectedIcon: const Icon(Icons.settings),
+                label: t('সেটিংস', 'Settings')),
           ],
         ),
       ),

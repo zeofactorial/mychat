@@ -9,27 +9,14 @@ import 'package:flutter/material.dart' as m show Text;
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:record/record.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'i18n.dart';
 import 'main.dart';
 import 'settings_page.dart' show mimeOf;
+import 'ui_tabs.dart';
 import 'widgets.dart';
-
-const chatSeeds = <Color>[
-  Colors.teal,
-  Colors.blue,
-  Colors.indigo,
-  Colors.purple,
-  Colors.pink,
-  Colors.red,
-  Colors.orange,
-  Colors.green,
-  Colors.brown,
-  Colors.blueGrey,
-];
 
 final Map<String, Future<String>> _urlCache = {};
 
@@ -43,8 +30,31 @@ String fmtSize(dynamic bytes) {
   return '${(b / 1024 / 1024).toStringAsFixed(1)} MB';
 }
 
-String mmss(int secs) =>
-    '${(secs ~/ 60).toString().padLeft(2, '0')}:${(secs % 60).toString().padLeft(2, '0')}';
+String mmss(int secs) => '${secs ~/ 60}:${(secs % 60).toString().padLeft(2, '0')}';
+
+String timeOf(dynamic iso) {
+  if (iso == null) return '';
+  final d = DateTime.parse(iso.toString()).toLocal();
+  final h = d.hour % 12 == 0 ? 12 : d.hour % 12;
+  return '$h:${d.minute.toString().padLeft(2, '0')} ${d.hour >= 12 ? 'PM' : 'AM'}';
+}
+
+String dayLabel(DateTime d) {
+  final n = DateTime.now();
+  final a = DateTime(d.year, d.month, d.day);
+  final b = DateTime(n.year, n.month, n.day);
+  final diff = b.difference(a).inDays;
+  if (diff == 0) return t('আজ', 'Today');
+  if (diff == 1) return t('গতকাল', 'Yesterday');
+  return '${moName(d.month - 1)} ${d.day}, ${d.year}';
+}
+
+const _reactions = ['❤️', '👍', '😂', '😮', '😢', '🙏'];
+const _emojis = [
+  '😀', '😁', '😂', '🤣', '😊', '😍', '😘', '😎', '🤔', '😢', '😭', '😡',
+  '👍', '👎', '👏', '🙏', '💪', '🔥', '❤️', '💔', '🎉', '✨', '🌹', '👌',
+  '😮', '😴', '🤗', '😇', '🥰', '😅', '🙄', '😉', '🤝', '🙌', '💯', '✅',
+];
 
 class ChatPage extends StatefulWidget {
   final String conversationId;
@@ -69,13 +79,13 @@ class _ChatPageState extends State<ChatPage> {
   late final Stream<List<Map<String, dynamic>>> _stream;
   Map<String, dynamic>? _editing;
   List<String> _memberIds = [];
-  int _themeIdx = 0;
   bool _hasText = false;
   bool _uploading = false;
   bool _recording = false;
   int _recSecs = 0;
   Timer? _recTimer;
   final _rec = AudioRecorder();
+  int _lastUnreadMarked = -1;
 
   @override
   void initState() {
@@ -92,13 +102,6 @@ class _ChatPageState extends State<ChatPage> {
       if (h != _hasText) setState(() => _hasText = h);
     });
     _loadMeta();
-    _loadTheme();
-  }
-
-  Future<void> _loadTheme() async {
-    final p = await SharedPreferences.getInstance();
-    final i = p.getInt('ct_${widget.conversationId}') ?? 0;
-    if (mounted) setState(() => _themeIdx = i.clamp(0, chatSeeds.length - 1));
   }
 
   Future<void> _loadMeta() async {
@@ -112,10 +115,10 @@ class _ChatPageState extends State<ChatPage> {
       } else if (widget.otherId != null) {
         final p = await supabase
             .from('profiles')
-            .select('id,username,last_seen,sound,avatar_url')
+            .select('id,username,last_seen,sound,avatar_url,shape')
             .eq('id', widget.otherId!)
             .single();
-        profiles[widget.otherId!] = Map<String, dynamic>.from(p);
+        profiles[widget.otherId!] = {...?profiles[widget.otherId!], ...Map<String, dynamic>.from(p)};
       }
       if (mounted) setState(() {});
     } catch (_) {}
@@ -135,7 +138,15 @@ class _ChatPageState extends State<ChatPage> {
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: m.Text(s)));
   }
 
-  // ---------- টেক্সট পাঠানো / এডিট ----------
+  // পড়া হয়েছে চিহ্ন (রিড রিসিপ্ট চালু থাকলে)
+  void _markRead(List<Map<String, dynamic>> msgs) {
+    if (!privRead.value) return;
+    final unread = msgs.where((x) => x['user_id'] != myId && x['read_at'] == null).length;
+    if (unread == 0 || unread == _lastUnreadMarked) return;
+    _lastUnreadMarked = unread;
+    supabase.rpc('mark_read', params: {'cid': widget.conversationId}).then((_) {}).catchError((_) {});
+  }
+
   Future<void> _send() async {
     final text = _controller.text.trim();
     if (text.isEmpty) return;
@@ -161,7 +172,6 @@ class _ChatPageState extends State<ChatPage> {
     }
   }
 
-  // ---------- ছবি / ফাইল / ভয়েস পাঠানো ----------
   Future<void> _sendMedia({
     required String kind,
     required Uint8List bytes,
@@ -216,29 +226,54 @@ class _ChatPageState extends State<ChatPage> {
   }
 
   void _attachSheet() {
+    Widget item(IconData icon, Color color, String label, VoidCallback onTap) => InkWell(
+          onTap: () {
+            Navigator.pop(context);
+            onTap();
+          },
+          borderRadius: BorderRadius.circular(16),
+          child: Padding(
+            padding: const EdgeInsets.all(12),
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              CircleAvatar(radius: 28, backgroundColor: color, child: Icon(icon, color: Colors.white)),
+              const SizedBox(height: 6),
+              m.Text(label),
+            ]),
+          ),
+        );
     showModalBottomSheet(
       context: context,
       builder: (_) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ListTile(
-              leading: const Icon(Icons.image),
-              title: m.Text(t('ছবি', 'Photo')),
-              onTap: () {
-                Navigator.pop(context);
-                _pick(FileType.image, 'image');
-              },
-            ),
-            ListTile(
-              leading: const Icon(Icons.insert_drive_file),
-              title: m.Text(t('ফাইল', 'File')),
-              onTap: () {
-                Navigator.pop(context);
-                _pick(FileType.any, 'file');
-              },
-            ),
-          ],
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [
+            item(Icons.photo_library, const Color(0xFF16A34A), t('ছবি', 'Photo'),
+                () => _pick(FileType.image, 'image')),
+            item(Icons.insert_drive_file, const Color(0xFFEA580C), t('ফাইল', 'File'),
+                () => _pick(FileType.any, 'file')),
+          ]),
+        ),
+      ),
+    );
+  }
+
+  void _emojiSheet() {
+    showModalBottomSheet(
+      context: context,
+      builder: (_) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: Wrap(spacing: 4, runSpacing: 4, children: [
+            for (final e in _emojis)
+              InkWell(
+                onTap: () {
+                  _controller.text += e;
+                  _controller.selection = TextSelection.collapsed(offset: _controller.text.length);
+                  Navigator.pop(context);
+                },
+                child: Padding(padding: const EdgeInsets.all(8), child: m.Text(e, style: const TextStyle(fontSize: 26))),
+              ),
+          ]),
         ),
       ),
     );
@@ -270,21 +305,14 @@ class _ChatPageState extends State<ChatPage> {
     setState(() => _recording = false);
     try {
       final path = await _rec.stop();
-      if (!send || path == null) return;
-      if (secs < 1) return;
+      if (!send || path == null || secs < 1) return;
       final bytes = await File(path).readAsBytes();
-      await _sendMedia(
-          kind: 'voice',
-          bytes: bytes,
-          name: 'voice.m4a',
-          ext: 'm4a',
-          durationMs: secs * 1000);
+      await _sendMedia(kind: 'voice', bytes: bytes, name: 'voice.m4a', ext: 'm4a', durationMs: secs * 1000);
     } catch (e) {
       _snack(t('ভয়েস পাঠানো যায়নি: $e', 'Could not send voice: $e'));
     }
   }
 
-  // ---------- মোছা / অ্যাকশন ----------
   Future<void> _delete(Map<String, dynamic> msg) async {
     final ok = await showDialog<bool>(
       context: context,
@@ -292,25 +320,28 @@ class _ChatPageState extends State<ChatPage> {
         title: m.Text(t('মেসেজ মুছবে?', 'Delete message?')),
         content: m.Text(t('এটা সবার কাছ থেকেই মুছে যাবে।', 'It will be deleted for everyone.')),
         actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(context, false),
-              child: m.Text(t('না', 'No'))),
-          TextButton(
-              onPressed: () => Navigator.pop(context, true),
-              child: m.Text(t('মুছো', 'Delete'))),
+          TextButton(onPressed: () => Navigator.pop(context, false), child: m.Text(t('না', 'No'))),
+          TextButton(onPressed: () => Navigator.pop(context, true), child: m.Text(t('মুছো', 'Delete'))),
         ],
       ),
     );
     if (ok != true) return;
     try {
-      await supabase
-          .from('messages')
-          .update({'deleted': true, 'content': ''}).eq('id', msg['id']);
+      await supabase.from('messages').update({'deleted': true, 'content': ''}).eq('id', msg['id']);
     } catch (e) {
       _snack(t('মোছা যায়নি: $e', "Couldn't delete: $e"));
     }
   }
 
+  Future<void> _react(Map<String, dynamic> msg, String emoji) async {
+    try {
+      await supabase.rpc('react_message', params: {'mid': msg['id'].toString(), 'emoji': emoji});
+    } catch (e) {
+      _snack(t('রিঅ্যাকশন যায়নি: $e', 'Reaction failed: $e'));
+    }
+  }
+
+  // লং প্রেস: ইমোজি রিঅ্যাকশন + অ্যাকশন
   void _actions(Map<String, dynamic> msg) {
     if (msg['deleted'] == true) return;
     final mine = msg['user_id'] == myId;
@@ -318,82 +349,55 @@ class _ChatPageState extends State<ChatPage> {
     showModalBottomSheet(
       context: context,
       builder: (_) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (isText)
-              ListTile(
-                leading: const Icon(Icons.copy),
-                title: m.Text(t('কপি', 'Copy')),
-                onTap: () {
-                  Navigator.pop(context);
-                  Clipboard.setData(ClipboardData(text: msg['content'] ?? ''));
-                  _snack(t('কপি হয়েছে', 'Copied'));
-                },
-              ),
-            if (mine && isText)
-              ListTile(
-                leading: const Icon(Icons.edit),
-                title: m.Text(t('এডিট', 'Edit')),
-                onTap: () {
-                  Navigator.pop(context);
-                  setState(() => _editing = msg);
-                  _controller.text = msg['content'] ?? '';
-                },
-              ),
-            if (mine)
-              ListTile(
-                leading: const Icon(Icons.delete, color: Colors.red),
-                title: m.Text(t('সবার জন্য মুছো', 'Delete for everyone')),
-                onTap: () {
-                  Navigator.pop(context);
-                  _delete(msg);
-                },
-              ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  // ---------- থিম বদলানো ----------
-  void _pickTheme() {
-    showModalBottomSheet(
-      context: context,
-      builder: (_) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.all(16),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              m.Text(t('এই চ্যাটের থিম', 'Chat theme'),
-                  style: Theme.of(context).textTheme.titleMedium),
-              const SizedBox(height: 16),
-              Wrap(
-                spacing: 14,
-                runSpacing: 14,
-                children: [
-                  for (var i = 0; i < chatSeeds.length; i++)
-                    GestureDetector(
-                      onTap: () async {
-                        setState(() => _themeIdx = i);
-                        final p = await SharedPreferences.getInstance();
-                        await p.setInt('ct_${widget.conversationId}', i);
-                        if (mounted) Navigator.pop(context);
-                      },
-                      child: CircleAvatar(
-                        radius: 20,
-                        backgroundColor: chatSeeds[i],
-                        child: i == _themeIdx
-                            ? const Icon(Icons.check, color: Colors.white)
-                            : null,
-                      ),
-                    ),
-                ],
-              ),
-            ],
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 16, 12, 8),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+              decoration: BoxDecoration(color: softPrimary(context), borderRadius: BorderRadius.circular(30)),
+              child: Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [
+                for (final e in _reactions)
+                  InkWell(
+                    borderRadius: BorderRadius.circular(20),
+                    onTap: () {
+                      Navigator.pop(context);
+                      _react(msg, e);
+                    },
+                    child: Padding(padding: const EdgeInsets.all(6), child: m.Text(e, style: const TextStyle(fontSize: 28))),
+                  ),
+              ]),
+            ),
           ),
-        ),
+          if (isText)
+            ListTile(
+              leading: const Icon(Icons.copy),
+              title: m.Text(t('কপি', 'Copy')),
+              onTap: () {
+                Navigator.pop(context);
+                Clipboard.setData(ClipboardData(text: msg['content'] ?? ''));
+                _snack(t('কপি হয়েছে', 'Copied'));
+              },
+            ),
+          if (mine && isText)
+            ListTile(
+              leading: const Icon(Icons.edit),
+              title: m.Text(t('এডিট', 'Edit')),
+              onTap: () {
+                Navigator.pop(context);
+                setState(() => _editing = msg);
+                _controller.text = msg['content'] ?? '';
+              },
+            ),
+          if (mine)
+            ListTile(
+              leading: const Icon(Icons.delete, color: Colors.red),
+              title: m.Text(t('সবার জন্য মুছো', 'Delete for everyone')),
+              onTap: () {
+                Navigator.pop(context);
+                _delete(msg);
+              },
+            ),
+        ]),
       ),
     );
   }
@@ -408,19 +412,16 @@ class _ChatPageState extends State<ChatPage> {
           width: double.maxFinite,
           child: ValueListenableBuilder<Set<String>>(
             valueListenable: onlineUsers,
-            builder: (context, on, _) => ListView(
-              shrinkWrap: true,
-              children: [
-                for (final id in _memberIds)
-                  ListTile(
-                    leading: Avatar(nameOf(id), uid: id, radius: 18, online: on.contains(id)),
-                    title: m.Text(id == myId ? '${nameOf(id)} (${t('আমি', 'me')})' : nameOf(id)),
-                    subtitle: m.Text(on.contains(id)
-                        ? t('অনলাইন', 'Online')
-                        : '${t('শেষ দেখা', 'Last seen')}: ${fmtFull(profiles[id]?['last_seen'])}'),
-                  ),
-              ],
-            ),
+            builder: (context, on, _) => ListView(shrinkWrap: true, children: [
+              for (final id in _memberIds)
+                ListTile(
+                  leading: Avatar(nameOf(id), uid: id, radius: 18, online: on.contains(id)),
+                  title: m.Text(id == myId ? '${nameOf(id)} (${t('আমি', 'me')})' : nameOf(id)),
+                  subtitle: m.Text(on.contains(id)
+                      ? t('অনলাইন', 'Online')
+                      : '${t('শেষ দেখা', 'Last seen')}: ${fmtFull(profiles[id]?['last_seen'])}'),
+                ),
+            ]),
           ),
         ),
       ),
@@ -431,324 +432,377 @@ class _ChatPageState extends State<ChatPage> {
     return ValueListenableBuilder<Set<String>>(
       valueListenable: onlineUsers,
       builder: (context, on, _) {
-        const small = TextStyle(fontSize: 12);
+        final hint = TextStyle(fontSize: 12, color: Theme.of(context).hintColor);
         if (widget.isGroup) {
           final cnt = _memberIds.where(on.contains).length;
           return m.Text(
-              t('${_memberIds.length} জন মেম্বার · $cnt জন অনলাইন',
-                  '${_memberIds.length} members · $cnt online'),
-              style: small);
+              t('${_memberIds.length} জন মেম্বার · $cnt জন অনলাইন', '${_memberIds.length} members · $cnt online'),
+              style: hint);
         }
         if (on.contains(widget.otherId)) {
           return m.Text(t('অনলাইন', 'Online'),
-              style: const TextStyle(fontSize: 12, color: Colors.green));
+              style: TextStyle(fontSize: 12, color: Theme.of(context).colorScheme.primary));
         }
         final ls = profiles[widget.otherId]?['last_seen'];
-        return m.Text(ls == null ? '' : '${t('শেষ দেখা', 'Last seen')}: ${fmtFull(ls)}',
-            style: small);
+        return m.Text(ls == null ? '' : '${t('শেষ দেখা', 'Last seen')}: ${fmtShort(ls)}', style: hint);
       },
     );
   }
 
   Widget _inputBar(BuildContext context) {
+    final primary = Theme.of(context).colorScheme.primary;
     if (_recording) {
-      return Row(
-        children: [
-          IconButton(
-            icon: const Icon(Icons.delete, color: Colors.red),
-            onPressed: () => _stopRec(false),
-          ),
-          const Icon(Icons.fiber_manual_record, color: Colors.red, size: 14),
-          const SizedBox(width: 6),
-          m.Text(mmss(_recSecs), style: const TextStyle(fontSize: 16)),
-          const Spacer(),
-          m.Text(t('রেকর্ড হচ্ছে...', 'Recording...')),
-          const SizedBox(width: 8),
-          IconButton.filled(
-            icon: const Icon(Icons.send),
-            onPressed: () => _stopRec(true),
-          ),
-        ],
-      );
-    }
-    return Row(
-      children: [
-        IconButton(
-          icon: _uploading
-              ? const SizedBox(
-                  width: 20,
-                  height: 20,
-                  child: CircularProgressIndicator(strokeWidth: 2))
-              : const Icon(Icons.attach_file),
-          onPressed: _uploading ? null : _attachSheet,
-        ),
-        Expanded(
-          child: TextField(
-            controller: _controller,
-            minLines: 1,
-            maxLines: 5,
-            decoration: InputDecoration(
-              hintText: t('মেসেজ লেখো...', 'Type a message...'),
-              border: OutlineInputBorder(borderRadius: BorderRadius.circular(24)),
-              contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-            ),
-          ),
-        ),
+      return Row(children: [
+        IconButton(icon: const Icon(Icons.delete, color: Colors.red), onPressed: () => _stopRec(false)),
+        const Icon(Icons.fiber_manual_record, color: Colors.red, size: 14),
+        const SizedBox(width: 6),
+        m.Text(mmss(_recSecs), style: const TextStyle(fontSize: 16)),
+        const Spacer(),
+        m.Text(t('রেকর্ড হচ্ছে...', 'Recording...')),
         const SizedBox(width: 8),
-        (_hasText || _editing != null)
-            ? IconButton.filled(
-                onPressed: _send,
-                icon: Icon(_editing != null ? Icons.check : Icons.send),
-              )
-            : IconButton.filled(
-                onPressed: _uploading ? null : _startRec,
-                icon: const Icon(Icons.mic),
+        IconButton.filled(icon: const Icon(Icons.send), onPressed: () => _stopRec(true)),
+      ]);
+    }
+    return Row(children: [
+      IconButton(
+        icon: _uploading
+            ? const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2))
+            : const Icon(Icons.attach_file),
+        onPressed: _uploading ? null : _attachSheet,
+      ),
+      Expanded(
+        child: Container(
+          padding: const EdgeInsets.only(left: 16, right: 4),
+          decoration: BoxDecoration(color: cardBg(context), borderRadius: BorderRadius.circular(28)),
+          child: Row(children: [
+            Expanded(
+              child: TextField(
+                controller: _controller,
+                minLines: 1,
+                maxLines: 5,
+                decoration: InputDecoration(
+                  hintText: t('মেসেজ লেখো...', 'Type a message...'),
+                  border: InputBorder.none,
+                ),
               ),
-      ],
-    );
+            ),
+            IconButton(icon: const Icon(Icons.emoji_emotions_outlined), onPressed: _emojiSheet),
+          ]),
+        ),
+      ),
+      const SizedBox(width: 8),
+      CircleAvatar(
+        radius: 24,
+        backgroundColor: primary,
+        child: (_hasText || _editing != null)
+            ? IconButton(
+                onPressed: _send,
+                icon: Icon(_editing != null ? Icons.check : Icons.send, color: Colors.white))
+            : IconButton(
+                onPressed: _uploading ? null : _startRec,
+                icon: const Icon(Icons.mic, color: Colors.white)),
+      ),
+    ]);
+  }
+
+  List<Widget> _items(List<Map<String, dynamic>> msgs) {
+    final out = <Widget>[];
+    for (var i = 0; i < msgs.length; i++) {
+      final msg = msgs[i];
+      out.add(_Bubble(
+        msg: msg,
+        mine: msg['user_id'] == myId,
+        showName: widget.isGroup,
+        onLongPress: () => _actions(msg),
+      ));
+      final d = DateTime.parse(msg['created_at'].toString()).toLocal();
+      final older = i + 1 < msgs.length ? DateTime.parse(msgs[i + 1]['created_at'].toString()).toLocal() : null;
+      if (older == null || older.day != d.day || older.month != d.month || older.year != d.year) {
+        out.add(Center(
+          child: Container(
+            margin: const EdgeInsets.symmetric(vertical: 10),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 5),
+            decoration: BoxDecoration(color: softPrimary(context), borderRadius: BorderRadius.circular(14)),
+            child: m.Text(dayLabel(d), style: const TextStyle(fontSize: 12)),
+          ),
+        ));
+      }
+    }
+    return out;
   }
 
   @override
   Widget build(BuildContext context) {
-    final scheme = ColorScheme.fromSeed(
-      seedColor: chatSeeds[_themeIdx],
-      brightness: Theme.of(context).brightness,
-    );
+    final dark = Theme.of(context).brightness == Brightness.dark;
     return ValueListenableBuilder<String>(
       valueListenable: appLang,
-      builder: (context, _, __) => Theme(
-        data: Theme.of(context).copyWith(colorScheme: scheme),
-        child: Builder(
-          builder: (context) => Scaffold(
-            backgroundColor:
-                Color.alphaBlend(scheme.primary.withAlpha(14), scheme.surface),
-            appBar: AppBar(
-              title: InkWell(
-                onTap: _showMembers,
-                child: Row(
-                  children: [
-                    ValueListenableBuilder<Set<String>>(
-                      valueListenable: onlineUsers,
-                      builder: (context, on, _) => Avatar(widget.title,
-                          uid: widget.otherId,
-                          radius: 20,
-                          group: widget.isGroup,
-                          online: !widget.isGroup && on.contains(widget.otherId)),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          m.Text(tr(widget.title),
-                              maxLines: 1, overflow: TextOverflow.ellipsis),
-                          _status(),
-                        ],
-                      ),
-                    ),
-                  ],
+      builder: (context, _, __) => ValueListenableBuilder<int>(
+        valueListenable: wallpaperIdx,
+        builder: (context, wp, ___) => Scaffold(
+          backgroundColor: dark ? wallpapers[wp].$3 : wallpapers[wp].$2,
+          appBar: AppBar(
+            titleSpacing: 0,
+            title: InkWell(
+              onTap: _showMembers,
+              child: Row(children: [
+                ValueListenableBuilder<Set<String>>(
+                  valueListenable: onlineUsers,
+                  builder: (context, on, _) => Avatar(widget.title,
+                      uid: widget.otherId,
+                      radius: 20,
+                      group: widget.isGroup,
+                      online: !widget.isGroup && on.contains(widget.otherId)),
                 ),
-              ),
-              actions: [
-                IconButton(
-                  icon: const Icon(Icons.palette),
-                  tooltip: t('থিম', 'Theme'),
-                  onPressed: _pickTheme,
-                ),
-              ],
-            ),
-            body: Column(
-              children: [
+                const SizedBox(width: 10),
                 Expanded(
-                  child: StreamBuilder<List<Map<String, dynamic>>>(
-                    stream: _stream,
-                    builder: (context, snapshot) {
-                      if (snapshot.hasError) {
-                        return Center(child: m.Text('${t('এরর', 'Error')}: ${snapshot.error}'));
-                      }
-                      if (!snapshot.hasData) {
-                        return const Center(child: CircularProgressIndicator());
-                      }
-                      final messages = snapshot.data!;
-                      if (messages.isEmpty) {
-                        return Center(
-                            child: m.Text(t('এখনো কোনো মেসেজ নেই। প্রথম মেসেজটা পাঠাও!',
-                                'No messages yet. Send the first one!')));
-                      }
-                      return ListView.builder(
-                        reverse: true,
-                        padding: const EdgeInsets.all(12),
-                        itemCount: messages.length,
-                        itemBuilder: (context, i) {
-                          final msg = messages[i];
-                          return _Bubble(
-                            msg: msg,
-                            mine: msg['user_id'] == myId,
-                            showName: widget.isGroup,
-                            onLongPress: () => _actions(msg),
-                          );
-                        },
-                      );
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    m.Text(tr(widget.title),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600)),
+                    _status(),
+                  ]),
+                ),
+              ]),
+            ),
+            actions: [
+              IconButton(
+                  icon: const Icon(Icons.call_outlined),
+                  onPressed: () => _snack(t('কল সুবিধা শিগগিরই আসছে', 'Calls are coming soon'))),
+              IconButton(
+                  icon: const Icon(Icons.videocam_outlined),
+                  onPressed: () => _snack(t('ভিডিও কল শিগগিরই আসছে', 'Video calls are coming soon'))),
+              PopupMenuButton<String>(
+                onSelected: (v) {
+                  if (v == 'wallpaper') {
+                    Navigator.push(context, MaterialPageRoute(builder: (_) => const WallpaperPage()));
+                  } else if (v == 'members') {
+                    _showMembers();
+                  }
+                },
+                itemBuilder: (_) => [
+                  PopupMenuItem(value: 'wallpaper', child: m.Text(t('চ্যাট ওয়ালপেপার', 'Chat Wallpaper'))),
+                  if (widget.isGroup)
+                    PopupMenuItem(value: 'members', child: m.Text(t('মেম্বার', 'Members'))),
+                ],
+              ),
+            ],
+          ),
+          body: Column(children: [
+            Expanded(
+              child: StreamBuilder<List<Map<String, dynamic>>>(
+                stream: _stream,
+                builder: (context, snapshot) {
+                  if (snapshot.hasError) {
+                    return Center(child: m.Text('${t('এরর', 'Error')}: ${snapshot.error}'));
+                  }
+                  if (!snapshot.hasData) return const Center(child: CircularProgressIndicator());
+                  final messages = snapshot.data!;
+                  WidgetsBinding.instance.addPostFrameCallback((_) => _markRead(messages));
+                  if (messages.isEmpty) {
+                    return Center(
+                        child: m.Text(t('এখনো কোনো মেসেজ নেই। প্রথম মেসেজটা পাঠাও!', 'No messages yet. Send the first one!')));
+                  }
+                  final items = _items(messages);
+                  return ListView.builder(
+                    reverse: true,
+                    padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+                    itemCount: items.length,
+                    itemBuilder: (context, i) => items[i],
+                  );
+                },
+              ),
+            ),
+            if (_editing != null)
+              Container(
+                color: softPrimary(context),
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                child: Row(children: [
+                  const Icon(Icons.edit, size: 18),
+                  const SizedBox(width: 8),
+                  Expanded(child: m.Text(t('মেসেজ এডিট করছ', 'Editing message'))),
+                  IconButton(
+                    icon: const Icon(Icons.close),
+                    onPressed: () {
+                      setState(() => _editing = null);
+                      _controller.clear();
                     },
                   ),
-                ),
-                if (_editing != null)
-                  Container(
-                    color: Theme.of(context).colorScheme.secondaryContainer,
-                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-                    child: Row(
-                      children: [
-                        const Icon(Icons.edit, size: 18),
-                        const SizedBox(width: 8),
-                        Expanded(child: m.Text(t('মেসেজ এডিট করছ', 'Editing message'))),
-                        IconButton(
-                          icon: const Icon(Icons.close),
-                          onPressed: () {
-                            setState(() => _editing = null);
-                            _controller.clear();
-                          },
-                        ),
-                      ],
-                    ),
-                  ),
-                SafeArea(
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(8, 4, 8, 8),
-                    child: _inputBar(context),
-                  ),
-                ),
-              ],
+                ]),
+              ),
+            SafeArea(
+              child: Padding(padding: const EdgeInsets.fromLTRB(8, 4, 8, 8), child: _inputBar(context)),
             ),
-          ),
+          ]),
         ),
       ),
     );
   }
 }
 
-// ---------------- মেসেজ বাবল ----------------
+// ---------------- মেসেজ বাবল (ফ্ল্যাট, পরিচ্ছন্ন) ----------------
 class _Bubble extends StatelessWidget {
   final Map<String, dynamic> msg;
   final bool mine;
   final bool showName;
   final VoidCallback onLongPress;
 
-  const _Bubble({
-    required this.msg,
-    required this.mine,
-    required this.showName,
-    required this.onLongPress,
-  });
+  const _Bubble({required this.msg, required this.mine, required this.showName, required this.onLongPress});
 
-  Widget _body(BuildContext context, ColorScheme scheme) {
+  Widget _ticks(BuildContext context, {Color? color}) {
+    final read = msg['read_at'] != null;
+    final primary = Theme.of(context).colorScheme.primary;
+    return Icon(read ? Icons.done_all : Icons.done,
+        size: 16, color: color ?? (read ? primary : Theme.of(context).hintColor));
+  }
+
+  Widget _meta(BuildContext context, {bool onImage = false}) {
+    final deleted = msg['deleted'] == true;
+    final c = onImage ? Colors.white : Theme.of(context).hintColor;
+    return Row(mainAxisSize: MainAxisSize.min, children: [
+      if (msg['edited_at'] != null && !deleted)
+        m.Text('${t('সম্পাদিত', 'edited')} · ', style: TextStyle(fontSize: 11, color: c)),
+      m.Text(timeOf(msg['created_at']), style: TextStyle(fontSize: 11, color: c)),
+      if (mine) ...[const SizedBox(width: 3), _ticks(context, color: onImage ? Colors.white : null)],
+    ]);
+  }
+
+  Widget _reactionChips(BuildContext context) {
+    final r = msg['reactions'];
+    if (r is! Map || r.isEmpty) return const SizedBox.shrink();
+    final counts = <String, int>{};
+    for (final e in r.values) {
+      counts[e.toString()] = (counts[e.toString()] ?? 0) + 1;
+    }
+    return Padding(
+      padding: const EdgeInsets.only(top: 2, bottom: 2),
+      child: Wrap(spacing: 4, children: [
+        for (final e in counts.entries)
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+            decoration: BoxDecoration(color: cardBg(context), borderRadius: BorderRadius.circular(12)),
+            child: m.Text(e.value > 1 ? '${e.key} ${e.value}' : e.key, style: const TextStyle(fontSize: 13)),
+          ),
+      ]),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final dark = Theme.of(context).brightness == Brightness.dark;
     final kind = (msg['kind'] ?? 'text') as String;
     final path = msg['media_path'] as String?;
-    if (msg['deleted'] == true) {
-      return m.Text(t('এই মেসেজ মুছে ফেলা হয়েছে', 'This message was deleted'),
-          style: TextStyle(
-              fontSize: 14, fontStyle: FontStyle.italic, color: scheme.onSurfaceVariant));
-    }
-    if (path != null && kind == 'image') {
-      return FutureBuilder<String>(
+    final deleted = msg['deleted'] == true;
+    final bubbleColor = mine
+        ? (dark ? const Color(0xFF0E4F47) : const Color(0xFFD3F0EA))
+        : cardBg(context);
+    final fg = dark ? Colors.white : const Color(0xFF14201E);
+    final isImage = !deleted && path != null && kind == 'image';
+
+    Widget body;
+    if (deleted) {
+      body = m.Text(t('এই মেসেজ মুছে ফেলা হয়েছে', 'This message was deleted'),
+          style: TextStyle(fontSize: 14, fontStyle: FontStyle.italic, color: Theme.of(context).hintColor));
+    } else if (isImage) {
+      body = FutureBuilder<String>(
         future: signedUrl(path),
         builder: (c, s) {
           if (!s.hasData) {
-            return const SizedBox(
-                width: 200,
-                height: 140,
-                child: Center(child: CircularProgressIndicator(strokeWidth: 2)));
+            return const SizedBox(width: 220, height: 150, child: Center(child: CircularProgressIndicator(strokeWidth: 2)));
           }
           return GestureDetector(
-            onTap: () => Navigator.push(
-                c, MaterialPageRoute(builder: (_) => ImageViewPage(url: s.data!))),
-            onLongPress: onLongPress,
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(10),
-              child: Image.network(s.data!,
-                  width: 220,
-                  fit: BoxFit.cover,
-                  errorBuilder: (_, __, ___) => const Icon(Icons.broken_image, size: 48)),
-            ),
+            onTap: () => Navigator.push(c, MaterialPageRoute(builder: (_) => ImageViewPage(url: s.data!))),
+            child: Stack(children: [
+              ClipRRect(
+                borderRadius: BorderRadius.circular(12),
+                child: Image.network(s.data!,
+                    width: 230,
+                    fit: BoxFit.cover,
+                    errorBuilder: (_, __, ___) => const SizedBox(width: 230, height: 150, child: Icon(Icons.broken_image, size: 48))),
+              ),
+              Positioned(
+                right: 8,
+                bottom: 6,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                  decoration: BoxDecoration(color: Colors.black45, borderRadius: BorderRadius.circular(10)),
+                  child: _meta(context, onImage: true),
+                ),
+              ),
+            ]),
           );
         },
       );
-    }
-    if (path != null && kind == 'voice') {
-      return VoiceBubble(path: path, durationMs: (msg['duration_ms'] as num?)?.toInt() ?? 0);
-    }
-    if (path != null && kind == 'file') {
-      return InkWell(
+    } else if (path != null && kind == 'voice') {
+      body = VoiceBubble(path: path, durationMs: (msg['duration_ms'] as num?)?.toInt() ?? 0, color: scheme.primary);
+    } else if (path != null && kind == 'file') {
+      body = InkWell(
         onTap: () async {
           try {
             final u = await signedUrl(path);
             await launchUrl(Uri.parse(u), mode: LaunchMode.externalApplication);
           } catch (_) {}
         },
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Icon(Icons.insert_drive_file, size: 34),
-            const SizedBox(width: 8),
-            Flexible(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  m.Text((msg['media_name'] ?? 'file').toString(), maxLines: 2),
-                  m.Text(fmtSize(msg['media_size']),
-                      style: TextStyle(fontSize: 11, color: scheme.onSurfaceVariant)),
-                ],
-              ),
-            ),
-          ],
-        ),
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          Icon(Icons.insert_drive_file, size: 34, color: scheme.primary),
+          const SizedBox(width: 8),
+          Flexible(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              m.Text((msg['media_name'] ?? 'file').toString(), maxLines: 2, style: TextStyle(color: fg)),
+              m.Text(fmtSize(msg['media_size']), style: TextStyle(fontSize: 11, color: Theme.of(context).hintColor)),
+            ]),
+          ),
+        ]),
       );
+    } else {
+      body = m.Text((msg['content'] ?? '').toString(), style: TextStyle(fontSize: 16, color: fg));
     }
-    return m.Text((msg['content'] ?? '').toString(), style: const TextStyle(fontSize: 16));
-  }
 
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final deleted = msg['deleted'] == true;
-    final small = TextStyle(fontSize: 10, color: scheme.onSurfaceVariant);
+    final bubble = Container(
+      margin: const EdgeInsets.symmetric(vertical: 3),
+      padding: isImage ? const EdgeInsets.all(3) : const EdgeInsets.fromLTRB(12, 8, 12, 6),
+      constraints: BoxConstraints(maxWidth: MediaQuery.of(context).size.width * 0.78),
+      decoration: BoxDecoration(
+        color: bubbleColor,
+        borderRadius: BorderRadius.only(
+          topLeft: const Radius.circular(16),
+          topRight: const Radius.circular(16),
+          bottomLeft: Radius.circular(mine ? 16 : 4),
+          bottomRight: Radius.circular(mine ? 4 : 16),
+        ),
+      ),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.end, mainAxisSize: MainAxisSize.min, children: [
+        if (!mine && showName && !isImage)
+          Align(
+            alignment: Alignment.centerLeft,
+            child: m.Text((msg['username'] ?? '').toString(),
+                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: scheme.primary)),
+          ),
+        Align(alignment: Alignment.centerLeft, child: body),
+        if (!isImage) ...[const SizedBox(height: 2), _meta(context)],
+      ]),
+    );
+
     return Align(
       alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
       child: GestureDetector(
         onLongPress: onLongPress,
-        child: Container(
-          margin: const EdgeInsets.symmetric(vertical: 4),
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-          constraints: BoxConstraints(maxWidth: MediaQuery.of(context).size.width * 0.78),
-          decoration: BoxDecoration(
-            color: mine ? scheme.primaryContainer : scheme.surfaceContainerHighest,
-            borderRadius: BorderRadius.circular(14),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              if (!mine && showName)
-                m.Text((msg['username'] ?? '').toString(),
-                    style: TextStyle(
-                        fontSize: 12, fontWeight: FontWeight.bold, color: scheme.primary)),
-              _body(context, scheme),
-              const SizedBox(height: 2),
-              m.Text(
-                '${fmtFull(msg['created_at'])}${msg['edited_at'] != null && !deleted ? ' · ${t('সম্পাদিত', 'edited')}' : ''}',
-                style: small,
-              ),
-            ],
-          ),
+        child: Column(
+          crossAxisAlignment: mine ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+          children: [bubble, _reactionChips(context)],
         ),
       ),
     );
   }
 }
 
-// ---------------- ভয়েস মেসেজ প্লেয়ার ----------------
+// ---------------- ভয়েস মেসেজ: ওয়েভফর্ম প্লেয়ার ----------------
 class VoiceBubble extends StatefulWidget {
   final String path;
   final int durationMs;
-  const VoiceBubble({super.key, required this.path, required this.durationMs});
+  final Color color;
+  const VoiceBubble({super.key, required this.path, required this.durationMs, required this.color});
 
   @override
   State<VoiceBubble> createState() => _VoiceBubbleState();
@@ -789,8 +843,7 @@ class _VoiceBubbleState extends State<VoiceBubble> {
             });
           }
         }));
-        final url = await signedUrl(widget.path);
-        await p.play(UrlSource(url));
+        await p.play(UrlSource(await signedUrl(widget.path)));
       } else if (_playing) {
         await _p!.pause();
       } else {
@@ -811,22 +864,37 @@ class _VoiceBubbleState extends State<VoiceBubble> {
   @override
   Widget build(BuildContext context) {
     final total = _dur.inMilliseconds;
-    final value = total == 0 ? 0.0 : (_pos.inMilliseconds / total).clamp(0.0, 1.0);
+    final progress = total == 0 ? 0.0 : (_pos.inMilliseconds / total).clamp(0.0, 1.0);
+    final seed = widget.path.hashCode;
     final shown = _playing || _pos > Duration.zero ? _pos : _dur;
+    const n = 30;
     return SizedBox(
-      width: 200,
-      child: Row(
-        children: [
-          IconButton(
-            visualDensity: VisualDensity.compact,
-            icon: Icon(_playing ? Icons.pause_circle_filled : Icons.play_circle_fill, size: 34),
-            onPressed: _toggle,
+      width: 220,
+      child: Row(children: [
+        InkWell(
+          onTap: _toggle,
+          child: Icon(_playing ? Icons.pause : Icons.play_arrow, size: 32, color: widget.color),
+        ),
+        const SizedBox(width: 6),
+        Expanded(
+          child: SizedBox(
+            height: 30,
+            child: Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, crossAxisAlignment: CrossAxisAlignment.center, children: [
+              for (var i = 0; i < n; i++)
+                Container(
+                  width: 2.2,
+                  height: 6 + 22 * (((seed >> (i % 24)) & 7) / 7.0) * (0.45 + 0.55 * (1 - ((i - n / 2).abs() / (n / 2)) * 0.5)),
+                  decoration: BoxDecoration(
+                    color: i / n <= progress ? widget.color : widget.color.withAlpha(90),
+                    borderRadius: BorderRadius.circular(2),
+                  ),
+                ),
+            ]),
           ),
-          Expanded(child: LinearProgressIndicator(value: value)),
-          const SizedBox(width: 8),
-          m.Text(mmss(shown.inSeconds), style: const TextStyle(fontSize: 12)),
-        ],
-      ),
+        ),
+        const SizedBox(width: 8),
+        m.Text(mmss(shown.inSeconds), style: TextStyle(fontSize: 12, color: Theme.of(context).hintColor)),
+      ]),
     );
   }
 }
@@ -842,7 +910,8 @@ class ImageViewPage extends StatelessWidget {
       appBar: AppBar(backgroundColor: Colors.black, foregroundColor: Colors.white),
       body: Center(
         child: InteractiveViewer(
-          child: Image.network(url, errorBuilder: (_, __, ___) => const Icon(Icons.broken_image, color: Colors.white, size: 64)),
+          child: Image.network(url,
+              errorBuilder: (_, __, ___) => const Icon(Icons.broken_image, color: Colors.white, size: 64)),
         ),
       ),
     );
