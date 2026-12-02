@@ -55,7 +55,11 @@ class Avatar extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final s = radius * 2;
-    final img = url ?? (uid != null ? profiles[uid]?['avatar_url'] as String? : null);
+    String? img = url;
+    if (img == null && uid != null) {
+      final v = profiles[uid]?['avatar_url'];
+      if (v is String) img = v;
+    }
     final leaf = ClipPath(
       clipper: LeafClipper(),
       child: SizedBox(
