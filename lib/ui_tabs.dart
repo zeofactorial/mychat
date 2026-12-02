@@ -151,6 +151,12 @@ class _SettingsHubState extends State<SettingsHub> {
                   label: m.Text(t('লগআউট', 'Logout')),
                 ),
               ),
+              const SizedBox(height: 8),
+              TextButton.icon(
+                onPressed: () => confirmDeleteAccount(context),
+                icon: const Icon(Icons.delete_forever, color: Colors.red),
+                label: m.Text(t('অ্যাকাউন্ট ডিলিট', 'Delete account'), style: const TextStyle(color: Colors.red)),
+              ),
             ],
           );
         },

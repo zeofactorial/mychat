@@ -361,6 +361,11 @@ class _SettingsPageState extends State<SettingsPage> {
                 await doLogout();
               },
             ),
+            ListTile(
+              leading: const Icon(Icons.delete_forever, color: Colors.red),
+              title: m.Text(t('অ্যাকাউন্ট ডিলিট', 'Delete account'), style: const TextStyle(color: Colors.red)),
+              onTap: () => confirmDeleteAccount(context),
+            ),
           ],
         ),
       ),

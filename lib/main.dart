@@ -103,6 +103,47 @@ Future<void> saveToken(String token) async {
   await supabase.rpc('register_token', params: {'t': token});
 }
 
+Future<void> confirmDeleteAccount(BuildContext context) async {
+  final ctrl = TextEditingController();
+  final ok = await showDialog<bool>(
+    context: context,
+    builder: (c) => AlertDialog(
+      title: m.Text(t('অ্যাকাউন্ট ডিলিট', 'Delete account')),
+      content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+        m.Text(t('তোমার অ্যাকাউন্ট, প্রোফাইল, মেসেজ ও স্ট্যাটাস সব মুছে যাবে। এটা আর ফেরানো যাবে না।',
+            'Your account, profile, messages and statuses will be permanently deleted. This cannot be undone.')),
+        const SizedBox(height: 12),
+        m.Text(t('নিশ্চিত করতে DELETE লেখো:', 'Type DELETE to confirm:')),
+        TextField(controller: ctrl, autofocus: true),
+      ]),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(c, false), child: m.Text(t('বাতিল', 'Cancel'))),
+        FilledButton(
+          style: FilledButton.styleFrom(backgroundColor: Colors.red),
+          onPressed: () => Navigator.pop(c, ctrl.text.trim() == 'DELETE'),
+          child: m.Text(t('ডিলিট করো', 'Delete')),
+        ),
+      ],
+    ),
+  );
+  if (ok != true) return;
+  try {
+    await supabase.rpc('delete_my_account');
+  } catch (e) {
+    if (context.mounted) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: m.Text(t('ডিলিট হয়নি: $e', 'Could not delete: $e'))));
+    }
+    return;
+  }
+  try {
+    await doLogout();
+  } catch (_) {}
+  try {
+    await supabase.auth.signOut();
+  } catch (_) {}
+}
+
 Future<void> doLogout() async {
   await stopBgOnline();
   try {
