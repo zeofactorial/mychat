@@ -29,19 +29,67 @@ jobs:
             rm -rf tmp_app
           fi
 
-      - name: Install sounds and MainActivity
+      - name: Manifest setup (permissions + background service)
         run: |
-          mkdir -p android/app/src/main/res/raw
-          cp native/raw/*.wav android/app/src/main/res/raw/
-          MA=$(find android/app/src/main -name MainActivity.kt | head -n 1)
-          cp native/MainActivity.kt "$MA"
+          python3 - <<'PY'
+          import pathlib
+          f = pathlib.Path('android/app/src/main/AndroidManifest.xml')
+          t = f.read_text()
+          if 'xmlns:tools' not in t:
+              t = t.replace('<manifest ', '<manifest xmlns:tools="http://schemas.android.com/tools" ', 1)
+          for p in ['INTERNET', 'POST_NOTIFICATIONS', 'RECORD_AUDIO', 'WAKE_LOCK',
+                    'FOREGROUND_SERVICE', 'FOREGROUND_SERVICE_SPECIAL_USE']:
+              if 'android.permission.' + p + '"' not in t:
+                  t = t.replace('<application', '<uses-permission android:name="android.permission.' + p + '"/>\n    <application', 1)
+          if 'flutter_background_service.BackgroundService' not in t:
+              svc = ('<service android:name="id.flutter.flutter_background_service.BackgroundService" '
+                     'android:foregroundServiceType="specialUse" android:exported="true" '
+                     'tools:replace="android:exported,android:foregroundServiceType">'
+                     '<property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="chat_presence"/>'
+                     '</service>')
+              t = t.replace('</application>', svc + '\n    </application>', 1)
+          f.write_text(t)
+          print(t)
+          PY
 
-      - name: Add permissions
+      - name: Set minSdk 24
         run: |
-          M=android/app/src/main/AndroidManifest.xml
-          for P in INTERNET POST_NOTIFICATIONS; do
-            grep -q "android.permission.$P" $M || sed -i "s#<application#<uses-permission android:name=\"android.permission.$P\"/>\n    <application#" $M
+          for F in android/app/build.gradle.kts android/app/build.gradle; do
+            [ -f "$F" ] && sed -i -E 's/minSdk(Version)? ?=? ?flutter\.minSdkVersion/minSdk = 24/' "$F"
           done
+          grep -n "minSdk" android/app/build.gradle* || true
+
+      - name: Enable desugaring (local notifications)
+        run: |
+          F=android/app/build.gradle.kts
+          if [ -f "$F" ]; then
+            cat >> "$F" <<'EOF'
+
+          android {
+              compileOptions {
+                  isCoreLibraryDesugaringEnabled = true
+              }
+          }
+
+          dependencies {
+              coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
+          }
+          EOF
+          else
+            F=android/app/build.gradle
+            cat >> "$F" <<'EOF'
+
+          android {
+              compileOptions {
+                  coreLibraryDesugaringEnabled true
+              }
+          }
+
+          dependencies {
+              coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.4'
+          }
+          EOF
+          fi
 
       - name: Setup Firebase (google-services)
         env:
@@ -83,11 +131,24 @@ jobs:
           print('google-services প্লাগইন যোগ হয়েছে')
           PY
 
+      - name: Disable lint (lint tool crashes on plugins)
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cat > ~/.gradle/init.d/no-lint.gradle <<'EOF'
+          allprojects {
+              tasks.configureEach {
+                  if (it.name.startsWith("lintVital") || it.name.startsWith("lintAnalyze")) {
+                      it.enabled = false
+                  }
+              }
+          }
+          EOF
+
       - run: flutter pub get
 
-      - run: flutter build apk --debug
+      - run: flutter build apk --release --split-per-abi
 
       - uses: actions/upload-artifact@v4
         with:
           name: mychat-apk
-          path: build/app/outputs/flutter-apk/app-debug.apk
+          path: build/app/outputs/flutter-apk/*-release.apk
