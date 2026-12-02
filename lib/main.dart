@@ -14,6 +14,7 @@ import 'chat_page.dart';
 import 'backup.dart';
 import 'config.dart';
 import 'i18n.dart';
+import 'popup_banner.dart';
 import 'requests_page.dart';
 import 'search_page.dart';
 import 'settings_page.dart';
@@ -83,13 +84,21 @@ Future<void> initFcm() async {
       if (n == null) return;
       if (openConversationId != null && msg.data['conversation_id'] == openConversationId) return;
       final ch = msg.data['channel'] ?? 'msg_bubble';
+      // সুন্দর পপআপ দেখাও, আর সাউন্ডের জন্য সিস্টেম নোটিফিকেশন মুহূর্তের মধ্যে সরে যাবে
+      showMessagePopup(
+        title: n.title ?? 'MyChat',
+        body: n.body ?? '',
+        conversationId: msg.data['conversation_id']?.toString(),
+        isGroup: msg.data['is_group']?.toString() == 'true',
+        otherId: (msg.data['sender_id'] ?? msg.data['user_id'])?.toString(),
+      );
       localNotif.show(
         msg.hashCode,
         n.title,
         n.body,
         NotificationDetails(
           android: AndroidNotificationDetails(ch, ch,
-              importance: Importance.max, priority: Priority.high),
+              importance: Importance.max, priority: Priority.high, timeoutAfter: 700),
         ),
       );
     });
@@ -226,6 +235,7 @@ class MyChatApp extends StatelessWidget {
           theme: buildTheme(Brightness.light),
           darkTheme: buildTheme(Brightness.dark),
           themeMode: mode,
+          navigatorKey: navKey,
           home: const AuthGate(),
         ),
       ),
@@ -636,7 +646,15 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           event: PostgresChangeEvent.all,
           schema: 'public',
           table: 'chat_requests',
-          callback: (_) => _loadReqCount(),
+          callback: (p) {
+            _loadReqCount();
+            final r = p.newRecord;
+            if (p.eventType == PostgresChangeEvent.insert && r['to_user'] == myId) {
+              showMessagePopup(
+                  title: nameOf(r['from_user'] as String?),
+                  body: t('তোমাকে চ্যাট রিকোয়েস্ট পাঠিয়েছে', 'sent you a chat request'));
+            }
+          },
         )
         .subscribe();
   }
@@ -935,6 +953,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               onPressed: _openRequests,
               icon: Badge(
                 isLabelVisible: _reqCount > 0,
+                backgroundColor: Colors.red,
+                textColor: Colors.white,
                 label: m.Text('$_reqCount'),
                 child: const Icon(Icons.notifications_none),
               ),
