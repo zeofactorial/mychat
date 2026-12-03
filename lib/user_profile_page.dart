@@ -1,0 +1,309 @@
+import 'package:flutter/material.dart' hide Text;
+import 'package:flutter/material.dart' as m show Text;
+import 'package:flutter/services.dart';
+import 'package:share_plus/share_plus.dart';
+
+import 'chat_page.dart' show ImageViewPage, timeOf;
+import 'i18n.dart';
+import 'main.dart';
+import 'shapes.dart';
+import 'ui_tabs.dart';
+import 'widgets.dart';
+
+String postLink(Map<String, dynamic> st) => 'mychat://post/${st['id']}';
+
+String postShareText(Map<String, dynamic> st) {
+  final txt = (st['text'] as String?) ?? '';
+  final img = st['image_url'] as String?;
+  return '📢 ${nameOf(st['user_id'] as String?)}${txt.isNotEmpty ? ': $txt' : ''}'
+      '${img != null && img.isNotEmpty ? '\n$img' : ''}\n${postLink(st)}';
+}
+
+void _snack(BuildContext c, String s) {
+  if (!c.mounted) return;
+  ScaffoldMessenger.of(c).showSnackBar(SnackBar(content: m.Text(s)));
+}
+
+/// চ্যাট/গ্রুপ বাছাই (পোস্ট ও মেসেজ ফরওয়ার্ডে ব্যবহার হয়)
+Future<Map<String, dynamic>?> pickConversation(BuildContext context) async {
+  List convs;
+  try {
+    convs = await supabase.rpc('my_conversations') as List;
+  } catch (e) {
+    _snack(context, '$e');
+    return null;
+  }
+  if (!context.mounted) return null;
+  return showDialog<Map<String, dynamic>>(
+    context: context,
+    builder: (c) => AlertDialog(
+      title: m.Text(t('কার কাছে পাঠাবে?', 'Send to')),
+      content: SizedBox(
+        width: double.maxFinite,
+        child: ListView(shrinkWrap: true, children: [
+          for (final cv in convs)
+            ListTile(
+              leading: Avatar(
+                  cv['is_group'] == true ? ((cv['name'] as String?) ?? '') : nameOf(cv['other_id'] as String?),
+                  uid: cv['is_group'] == true ? null : cv['other_id'] as String?,
+                  gid: cv['is_group'] == true ? cv['id'].toString() : null,
+                  group: cv['is_group'] == true,
+                  radius: 18),
+              title: m.Text(cv['is_group'] == true ? ((cv['name'] as String?) ?? '') : nameOf(cv['other_id'] as String?)),
+              onTap: () => Navigator.pop(c, Map<String, dynamic>.from(cv)),
+            ),
+        ]),
+      ),
+    ),
+  );
+}
+
+/// পোস্ট শেয়ার: লিংক কপি, অন্য অ্যাপে শেয়ার, চ্যাটে পাঠানো, নিজের স্ট্যাটাসে
+void sharePostSheet(BuildContext context, Map<String, dynamic> st, {Future<void> Function()? onReshare}) {
+  showModalBottomSheet(
+    context: context,
+    builder: (c) => SafeArea(
+      child: Column(mainAxisSize: MainAxisSize.min, children: [
+        ListTile(
+          leading: const Icon(Icons.link),
+          title: m.Text(t('পোস্টের লিংক কপি', 'Copy post link')),
+          onTap: () async {
+            Navigator.pop(c);
+            await Clipboard.setData(ClipboardData(text: postLink(st)));
+            _snack(context, t('লিংক কপি হয়েছে', 'Link copied'));
+          },
+        ),
+        ListTile(
+          leading: const Icon(Icons.share_outlined),
+          title: m.Text(t('অন্য অ্যাপে শেয়ার', 'Share to other apps')),
+          onTap: () async {
+            Navigator.pop(c);
+            try {
+              await Share.share(postShareText(st));
+            } catch (e) {
+              _snack(context, '$e');
+            }
+          },
+        ),
+        ListTile(
+          leading: const Icon(Icons.send_outlined),
+          title: m.Text(t('চ্যাটে পাঠাও', 'Send in chat')),
+          onTap: () async {
+            Navigator.pop(c);
+            final pick = await pickConversation(context);
+            if (pick == null) return;
+            try {
+              await supabase.from('messages').insert({
+                'conversation_id': pick['id'],
+                'user_id': myId,
+                'username': myName,
+                'content': postShareText(st),
+              });
+              _snack(context, t('পাঠানো হয়েছে', 'Sent'));
+            } catch (e) {
+              _snack(context, t('পাঠানো যায়নি: $e', 'Not sent: $e'));
+            }
+          },
+        ),
+        if (onReshare != null)
+          ListTile(
+            leading: const Icon(Icons.repeat),
+            title: m.Text(t('নিজের স্ট্যাটাসে শেয়ার', 'Share to my status')),
+            onTap: () async {
+              Navigator.pop(c);
+              await onReshare();
+            },
+          ),
+        ListTile(
+          leading: const Icon(Icons.copy),
+          title: m.Text(t('লেখা কপি করো', 'Copy text')),
+          onTap: () async {
+            Navigator.pop(c);
+            await Clipboard.setData(ClipboardData(text: postShareText(st)));
+            _snack(context, t('কপি হয়েছে', 'Copied'));
+          },
+        ),
+      ]),
+    ),
+  );
+}
+
+/// মেসেজে mychat://post/ID থাকলে "পোস্ট দেখো" বাটন দেখায়
+Widget linkedText(BuildContext context, String txt, TextStyle style) {
+  final pm = RegExp(r'mychat://post/([0-9a-fA-F-]{8,})').firstMatch(txt);
+  if (pm == null) return m.Text(txt, style: style);
+  final rest = txt.replaceAll(pm.group(0)!, '').trim();
+  return Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+    if (rest.isNotEmpty) m.Text(rest, style: style),
+    TextButton.icon(
+      style: TextButton.styleFrom(padding: EdgeInsets.zero, minimumSize: const Size(0, 32)),
+      onPressed: () =>
+          Navigator.push(context, MaterialPageRoute(builder: (_) => PostViewPage(id: pm.group(1)!))),
+      icon: const Icon(Icons.open_in_new, size: 18),
+      label: m.Text(t('পোস্ট দেখো', 'Open post')),
+    ),
+  ]);
+}
+
+Widget _postCard(BuildContext context, Map<String, dynamic> st) {
+  final img = st['image_url'] as String?;
+  final txt = (st['text'] as String?) ?? '';
+  return Card(
+    margin: const EdgeInsets.symmetric(vertical: 6),
+    child: Padding(
+      padding: const EdgeInsets.all(12),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        if (img != null && img.isNotEmpty)
+          GestureDetector(
+            onTap: () => Navigator.push(
+                context, MaterialPageRoute(builder: (_) => ImageViewPage(url: img))),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(12),
+              child: Image.network(img,
+                  width: double.infinity,
+                  fit: BoxFit.cover,
+                  errorBuilder: (_, __, ___) => const SizedBox(height: 80, child: Icon(Icons.broken_image))),
+            ),
+          ),
+        if (txt.isNotEmpty)
+          Padding(padding: const EdgeInsets.only(top: 8), child: m.Text(txt, style: const TextStyle(fontSize: 16))),
+        const SizedBox(height: 6),
+        Row(children: [
+          m.Text(fmtFull(st['created_at']), style: TextStyle(fontSize: 12, color: Theme.of(context).hintColor)),
+          const Spacer(),
+          TextButton.icon(
+            onPressed: () => sharePostSheet(context, st),
+            icon: const Icon(Icons.share_outlined, size: 18),
+            label: m.Text(t('শেয়ার', 'Share')),
+          ),
+        ]),
+      ]),
+    ),
+  );
+}
+
+// ---------------- ইউজারের প্রোফাইল + তার সব পোস্ট/স্ট্যাটাস ----------------
+class UserProfilePage extends StatefulWidget {
+  final String uid;
+  const UserProfilePage({super.key, required this.uid});
+  @override
+  State<UserProfilePage> createState() => _UserProfilePageState();
+}
+
+class _UserProfilePageState extends State<UserProfilePage> {
+  List<Map<String, dynamic>> _posts = [];
+  bool _loading = true;
+  String? _err;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    try {
+      final rows = await supabase
+          .from('statuses')
+          .select()
+          .eq('user_id', widget.uid)
+          .order('created_at', ascending: false)
+          .limit(100);
+      if (!mounted) return;
+      setState(() {
+        _posts = [for (final r in rows) Map<String, dynamic>.from(r)];
+        _loading = false;
+        _err = null;
+      });
+    } catch (e) {
+      if (mounted) setState(() {
+        _loading = false;
+        _err = '$e';
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = profiles[widget.uid];
+    final name = nameOf(widget.uid);
+    final sv = p?['shape'];
+    final img = p?['avatar_url'] as String?;
+    return Scaffold(
+      appBar: AppBar(title: m.Text(name)),
+      body: RefreshIndicator(
+        onRefresh: _load,
+        child: ListView(padding: const EdgeInsets.all(16), children: [
+          Center(
+            child: GestureDetector(
+              onTap: (img != null && img.isNotEmpty)
+                  ? () => Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                          builder: (_) => ImageViewPage(
+                              url: img, canSave: widget.uid == myId || p?['avatar_public'] == true)))
+                  : null,
+              child: ShapeAvatar(url: img, name: name, shape: sv is int ? sv : 5, size: 110),
+            ),
+          ),
+          const SizedBox(height: 10),
+          Center(child: m.Text(name, style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w700))),
+          ValueListenableBuilder<Set<String>>(
+            valueListenable: onlineUsers,
+            builder: (context, on, _) => Center(
+              child: m.Text(
+                  on.contains(widget.uid)
+                      ? t('অনলাইন', 'Online')
+                      : '${t('শেষ দেখা', 'Last seen')}: ${fmtFull(p?['last_seen'])}',
+                  style: TextStyle(color: Theme.of(context).hintColor)),
+            ),
+          ),
+          const Divider(height: 28),
+          m.Text(t('পোস্ট / স্ট্যাটাস', 'Posts / Status'),
+              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+          if (_loading)
+            const Padding(padding: EdgeInsets.all(30), child: Center(child: CircularProgressIndicator()))
+          else if (_err != null)
+            Padding(padding: const EdgeInsets.all(20), child: m.Text(_err!))
+          else if (_posts.isEmpty)
+            Padding(
+                padding: const EdgeInsets.all(30),
+                child: Center(child: m.Text(t('কোনো পোস্ট নেই', 'No posts yet'))))
+          else
+            for (final st in _posts) _postCard(context, st),
+        ]),
+      ),
+    );
+  }
+}
+
+// ---------------- লিংক থেকে একটা পোস্ট খোলা ----------------
+class PostViewPage extends StatelessWidget {
+  final String id;
+  const PostViewPage({super.key, required this.id});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: m.Text(t('পোস্ট', 'Post'))),
+      body: FutureBuilder<Map<String, dynamic>?>(
+        future: supabase.from('statuses').select().eq('id', id).maybeSingle(),
+        builder: (context, s) {
+          if (s.connectionState != ConnectionState.done) return const Center(child: CircularProgressIndicator());
+          final st = s.data;
+          if (st == null) return Center(child: m.Text(t('পোস্ট পাওয়া যায়নি (মুছে গেছে হতে পারে)', 'Post not found (maybe deleted)')));
+          return ListView(padding: const EdgeInsets.all(16), children: [
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: Avatar(nameOf(st['user_id'] as String?), uid: st['user_id'] as String?, radius: 20),
+              title: m.Text(nameOf(st['user_id'] as String?)),
+              onTap: () => Navigator.push(context,
+                  MaterialPageRoute(builder: (_) => UserProfilePage(uid: st['user_id'] as String))),
+            ),
+            _postCard(context, Map<String, dynamic>.from(st)),
+          ]);
+        },
+      ),
+    );
+  }
+}
