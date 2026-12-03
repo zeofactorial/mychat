@@ -14,6 +14,7 @@ import 'chat_page.dart';
 import 'backup.dart';
 import 'config.dart';
 import 'i18n.dart';
+import 'group_profile.dart' show loadGroupMeta;
 import 'popup_banner.dart';
 import 'requests_page.dart';
 import 'search_page.dart';
@@ -703,6 +704,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             (rows as List).map((e) => Map<String, dynamic>.from(e)));
         _loading = false;
       });
+      loadGroupMeta();
     } catch (e) {
       if (mounted) setState(() => _loading = false);
     }
@@ -832,6 +834,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           child: Row(children: [
             Avatar(name,
                 uid: c['other_id'] as String?,
+                gid: isGroup ? c['id'].toString() : null,
                 group: isGroup,
                 online: !isGroup && on.contains(c['other_id']),
                 radius: 28),
@@ -1034,7 +1037,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         .toList();
     return ValueListenableBuilder<String>(
       valueListenable: appLang,
-      builder: (context, _, __) => Scaffold(
+      builder: (context, _, __) => PopScope(
+        canPop: _tab == 0,
+        onPopInvokedWithResult: (didPop, _) {
+          if (!didPop) setState(() => _tab = 0);
+        },
+        child: Scaffold(
         body: SafeArea(
           child: IndexedStack(index: _tab, children: [
             _loading ? const Center(child: CircularProgressIndicator()) : _chatsTab(visible),
@@ -1070,7 +1078,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 label: t('সেটিংস', 'Settings')),
           ],
         ),
-      ),
+      )),
     );
   }
 }

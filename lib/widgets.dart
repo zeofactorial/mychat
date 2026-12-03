@@ -5,6 +5,7 @@ import 'package:flutter/material.dart' hide Text;
 import 'i18n.dart';
 import 'chat_page.dart' show ImageViewPage;
 import 'main.dart' show profiles, myId;
+import 'group_profile.dart' show groupMeta, groupMetaTick;
 import 'shapes.dart';
 
 // গাছের পাতার আকৃতি, ৩০ ডিগ্রি বাঁকানো
@@ -37,6 +38,7 @@ class Avatar extends StatelessWidget {
   final double radius;
   final bool group;
   final String? uid;
+  final String? gid; // গ্রুপের id (গ্রুপের ছবি/আকৃতির জন্য)
   final String? url;
   final bool viewable; // ট্যাপ করলে বড় করে দেখা যাবে
 
@@ -46,6 +48,7 @@ class Avatar extends StatelessWidget {
       this.radius = 24,
       this.group = false,
       this.uid,
+      this.gid,
       this.url,
       this.viewable = false});
 
@@ -62,7 +65,9 @@ class Avatar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final core = _core(context);
+    final core = gid != null
+        ? ValueListenableBuilder<int>(valueListenable: groupMetaTick, builder: (c, _, __) => _core(c))
+        : _core(context);
     if (!viewable || uid == null) return core;
     final u = profiles[uid]?['avatar_url'];
     if (u is! String || u.isEmpty) return core;
@@ -84,7 +89,13 @@ class Avatar extends StatelessWidget {
     }
     final sv = uid == null ? null : profiles[uid]?['shape'];
     final shapeIdx = sv is int ? sv : 5;
-    final leaf = !group
+    final gm = (group && gid != null) ? groupMeta[gid] : null;
+    final gUrl = gm?['avatar_url'] as String?;
+    final gShape = gm?['shape'];
+    final useShape = gm != null && ((gUrl != null && gUrl.isNotEmpty) || gShape is int);
+    final leaf = (group && useShape)
+        ? ShapeAvatar(url: gUrl, name: name, shape: gShape is int ? gShape : 5, size: s)
+        : !group
         ? ShapeAvatar(url: img, name: name, shape: shapeIdx, size: s)
         : ClipPath(
       clipper: LeafClipper(),

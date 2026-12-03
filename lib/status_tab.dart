@@ -15,6 +15,7 @@ import 'main.dart';
 import 'settings_page.dart' show mimeOf;
 import 'themes.dart';
 import 'ui_tabs.dart';
+import 'user_profile_page.dart';
 import 'widgets.dart';
 
 // ---------------- স্ট্যাটাস ট্যাব (ছবি + লেখা, ২৪ ঘণ্টা) ----------------
@@ -230,92 +231,19 @@ class _StatusTabState extends State<StatusTab> {
   }
 
   void _share(Map<String, dynamic> st) {
-    showModalBottomSheet(
-      context: context,
-      builder: (c) => SafeArea(
-        child: Column(mainAxisSize: MainAxisSize.min, children: [
-          ListTile(
-            leading: const Icon(Icons.repeat),
-            title: m.Text(t('নিজের স্ট্যাটাসে শেয়ার', 'Share to my status')),
-            onTap: () async {
-              Navigator.pop(c);
-              try {
-                await supabase.from('statuses').insert({
-                  'user_id': myId,
-                  'text': '🔁 ${nameOf(st['user_id'] as String)}: ${(st['text'] as String?) ?? ''}'.trim(),
-                  'image_url': st['image_url'],
-                });
-                await _load();
-                _snack(t('শেয়ার হয়েছে', 'Shared'));
-              } catch (e) {
-                _snack(t('শেয়ার হয়নি: $e', 'Share failed: $e'));
-              }
-            },
-          ),
-          ListTile(
-            leading: const Icon(Icons.send_outlined),
-            title: m.Text(t('চ্যাটে পাঠাও', 'Send in chat')),
-            onTap: () {
-              Navigator.pop(c);
-              _sendToChat(st);
-            },
-          ),
-          ListTile(
-            leading: const Icon(Icons.copy),
-            title: m.Text(t('কপি করো', 'Copy')),
-            onTap: () async {
-              Navigator.pop(c);
-              await Clipboard.setData(ClipboardData(text: _shareText(st)));
-              _snack(t('কপি হয়েছে', 'Copied'));
-            },
-          ),
-        ]),
-      ),
-    );
-  }
-
-  Future<void> _sendToChat(Map<String, dynamic> st) async {
-    List convs;
-    try {
-      convs = await supabase.rpc('my_conversations') as List;
-    } catch (e) {
-      _snack('$e');
-      return;
-    }
-    if (!mounted) return;
-    final pick = await showDialog<Map<String, dynamic>>(
-      context: context,
-      builder: (c) => AlertDialog(
-        title: m.Text(t('কার কাছে পাঠাবে?', 'Send to')),
-        content: SizedBox(
-          width: double.maxFinite,
-          child: ListView(shrinkWrap: true, children: [
-            for (final cv in convs)
-              ListTile(
-                leading: Avatar(
-                    cv['is_group'] == true ? ((cv['name'] as String?) ?? '') : nameOf(cv['other_id'] as String?),
-                    uid: cv['is_group'] == true ? null : cv['other_id'] as String?,
-                    group: cv['is_group'] == true,
-                    radius: 18),
-                title: m.Text(cv['is_group'] == true ? ((cv['name'] as String?) ?? '') : nameOf(cv['other_id'] as String?)),
-                onTap: () => Navigator.pop(c, Map<String, dynamic>.from(cv)),
-              ),
-          ]),
-        ),
-      ),
-    );
-    if (pick == null) return;
-    try {
-      await supabase.from('messages').insert({
-        'conversation_id': pick['id'],
-        'user_id': myId,
-        'username': myName,
-        'content': _shareText(st),
-      });
-      _snack(t('পাঠানো হয়েছে', 'Sent'));
-    } catch (e) {
-      _snack(t('পাঠানো যায়নি: $e', 'Not sent: $e'));
-    }
+    sharePostSheet(context, st, onReshare: () async {
+      try {
+        await supabase.from('statuses').insert({
+          'user_id': myId,
+          'text': '🔁 ${nameOf(st['user_id'] as String)}: ${(st['text'] as String?) ?? ''}'.trim(),
+          'image_url': st['image_url'],
+        });
+        await _load();
+        _snack(t('শেয়ার হয়েছে', 'Shared'));
+      } catch (e) {
+        _snack(t('শেয়ার হয়নি: $e', 'Share failed: $e'));
+      }
+    });
   }
 
   Widget _card(BuildContext context, Map<String, dynamic> st) {

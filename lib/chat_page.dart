@@ -11,6 +11,9 @@ import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 import 'package:record/record.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'chat_themes.dart';
+import 'group_profile.dart';
+import 'user_profile_page.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'i18n.dart';
@@ -382,6 +385,14 @@ class _ChatPageState extends State<ChatPage> {
               ]),
             ),
           ),
+          ListTile(
+            leading: const Icon(Icons.forward),
+            title: m.Text(t('ফরওয়ার্ড', 'Forward')),
+            onTap: () {
+              Navigator.pop(context);
+              _forward(msg);
+            },
+          ),
           if (isText)
             ListTile(
               leading: const Icon(Icons.copy),
@@ -471,6 +482,59 @@ class _ChatPageState extends State<ChatPage> {
     }
   }
 
+  void _openProfile() {
+    if (widget.isGroup) {
+      Navigator.push(
+          context,
+          MaterialPageRoute(
+              builder: (_) => GroupProfilePage(
+                  gid: widget.conversationId.toString(), title: widget.title, memberIds: _memberIds)));
+    } else if (widget.otherId != null) {
+      Navigator.push(context, MaterialPageRoute(builder: (_) => UserProfilePage(uid: widget.otherId!)));
+    }
+  }
+
+  Future<void> _forward(Map<String, dynamic> msg) async {
+    final pick = await pickConversation(context);
+    if (pick == null) return;
+    try {
+      await supabase.from('messages').insert({
+        'conversation_id': pick['id'],
+        'user_id': myId,
+        'username': myName,
+        'content': msg['content'],
+        'kind': msg['kind'] ?? 'text',
+        if (msg['media_path'] != null) 'media_path': msg['media_path'],
+        if (msg['media_name'] != null) 'media_name': msg['media_name'],
+        if (msg['media_size'] != null) 'media_size': msg['media_size'],
+        if (msg['duration_ms'] != null) 'duration_ms': msg['duration_ms'],
+      });
+      _snack(t('ফরওয়ার্ড হয়েছে', 'Forwarded'));
+    } catch (e) {
+      _snack(t('ফরওয়ার্ড হয়নি: $e', 'Forward failed: $e'));
+    }
+  }
+
+  ChatThemeDef? get _th => chatThemeOf(_wpShared ?? wallpaperIdx.value);
+
+  Widget _themed(Widget child) {
+    final th = _th;
+    if (th == null) return child;
+    final b = th.dark ? Brightness.dark : Brightness.light;
+    final base = Theme.of(context);
+    return Theme(
+        data: base.copyWith(
+            brightness: b,
+            colorScheme: base.colorScheme.copyWith(brightness: b, primary: th.accent, onSurface: th.fg)),
+        child: child);
+  }
+
+  Widget _backdrop(Widget child) {
+    final th = _th;
+    if (th == null) return child;
+    return Stack(children: [Positioned.fill(child: ThemeBackdrop(th)), child]);
+  }
+
   void _showMembers() {
     if (!widget.isGroup) return;
     showDialog(
@@ -519,7 +583,7 @@ class _ChatPageState extends State<ChatPage> {
   }
 
   Widget _inputBar(BuildContext context) {
-    final primary = Theme.of(context).colorScheme.primary;
+    final primary = _th?.accent ?? Theme.of(context).colorScheme.primary;
     if (_recording) {
       return Row(children: [
         IconButton(icon: const Icon(Icons.delete, color: Colors.red), onPressed: () => _stopRec(false)),
@@ -553,7 +617,7 @@ class _ChatPageState extends State<ChatPage> {
       Expanded(
         child: Container(
           padding: const EdgeInsets.only(left: 16, right: 4),
-          decoration: BoxDecoration(color: cardBg(context), borderRadius: BorderRadius.circular(28)),
+          decoration: BoxDecoration(color: _th?.field ?? cardBg(context), borderRadius: BorderRadius.circular(28)),
           child: Row(children: [
             Expanded(
               child: TextField(
@@ -594,6 +658,7 @@ class _ChatPageState extends State<ChatPage> {
         mine: msg['user_id'] == myId,
         showName: widget.isGroup,
         onLongPress: () => _actions(msg),
+        th: _th,
       ));
       final d = DateTime.parse(msg['created_at'].toString()).toLocal();
       final older = i + 1 < msgs.length ? DateTime.parse(msgs[i + 1]['created_at'].toString()).toLocal() : null;
@@ -618,20 +683,25 @@ class _ChatPageState extends State<ChatPage> {
       valueListenable: appLang,
       builder: (context, _, __) => ValueListenableBuilder<int>(
         valueListenable: wallpaperIdx,
-        builder: (context, wp, ___) => Scaffold(
+        builder: (context, wp, ___) => _themed(Scaffold(
           backgroundColor: () {
             final w = wallpapers[(_wpShared ?? wp).clamp(0, wallpapers.length - 1).toInt()];
+            final th = chatThemeOf(_wpShared ?? wp);
+            if (th != null) return th.bg.first;
             return dark ? w.$3 : w.$2;
           }(),
           appBar: AppBar(
             titleSpacing: 0,
+            backgroundColor: _th == null ? null : Colors.transparent,
+            scrolledUnderElevation: _th == null ? null : 0,
             title: InkWell(
-              onTap: _showMembers,
+              onTap: _openProfile,
               child: Row(children: [
                 ValueListenableBuilder<Set<String>>(
                   valueListenable: onlineUsers,
                   builder: (context, on, _) => Avatar(widget.title,
                       uid: widget.otherId,
+                      gid: widget.isGroup ? widget.conversationId.toString() : null,
                       radius: 20,
                       viewable: !widget.isGroup,
                       group: widget.isGroup,
@@ -662,12 +732,12 @@ class _ChatPageState extends State<ChatPage> {
                     Navigator.push(
                         context,
                         MaterialPageRoute(
-                            builder: (_) => ChatThemePage(
+                            builder: (_) => ChatThemePicker(
                                 conversationId: widget.conversationId.toString(),
                                 current: _wpShared ?? wallpaperIdx.value,
                                 onPicked: (i) => setState(() => _wpShared = i))));
                   } else if (v == 'members') {
-                    _showMembers();
+                    _openProfile();
                   } else if (v == 'addmember') {
                     _addMembers();
                   }
@@ -682,7 +752,7 @@ class _ChatPageState extends State<ChatPage> {
               ),
             ],
           ),
-          body: Column(children: [
+          body: _backdrop(Column(children: [
             Expanded(
               child: StreamBuilder<List<Map<String, dynamic>>>(
                 stream: _stream,
@@ -727,8 +797,8 @@ class _ChatPageState extends State<ChatPage> {
             SafeArea(
               child: Padding(padding: const EdgeInsets.fromLTRB(8, 4, 8, 8), child: _inputBar(context)),
             ),
-          ]),
-        ),
+          ])),
+        )),
       ),
     );
   }
@@ -740,8 +810,9 @@ class _Bubble extends StatelessWidget {
   final bool mine;
   final bool showName;
   final VoidCallback onLongPress;
+  final ChatThemeDef? th;
 
-  const _Bubble({required this.msg, required this.mine, required this.showName, required this.onLongPress});
+  const _Bubble({required this.msg, required this.mine, required this.showName, required this.onLongPress, this.th});
 
   Widget _ticks(BuildContext context, {Color? color}) {
     final read = msg['read_at'] != null;
@@ -792,6 +863,8 @@ class _Bubble extends StatelessWidget {
         ? (dark ? const Color(0xFF0E4F47) : const Color(0xFFD3F0EA))
         : cardBg(context);
     final fg = dark ? Colors.white : const Color(0xFF14201E);
+    final bubbleC = th != null ? (mine ? th!.mine : th!.theirs) : bubbleColor;
+    final fgC = th != null ? (mine ? th!.mineText : th!.theirText) : fg;
     final isImage = !deleted && path != null && kind == 'image';
 
     Widget body;
@@ -843,14 +916,14 @@ class _Bubble extends StatelessWidget {
           const SizedBox(width: 8),
           Flexible(
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              m.Text((msg['media_name'] ?? 'file').toString(), maxLines: 2, style: TextStyle(color: fg)),
+              m.Text((msg['media_name'] ?? 'file').toString(), maxLines: 2, style: TextStyle(color: fgC)),
               m.Text(fmtSize(msg['media_size']), style: TextStyle(fontSize: 11, color: Theme.of(context).hintColor)),
             ]),
           ),
         ]),
       );
     } else {
-      body = m.Text((msg['content'] ?? '').toString(), style: TextStyle(fontSize: 16, color: fg));
+      body = linkedText(context, (msg['content'] ?? '').toString(), TextStyle(fontSize: 16, color: fgC));
     }
 
     final bubble = Container(
@@ -858,7 +931,7 @@ class _Bubble extends StatelessWidget {
       padding: isImage ? const EdgeInsets.all(3) : const EdgeInsets.fromLTRB(12, 8, 12, 6),
       constraints: BoxConstraints(maxWidth: MediaQuery.of(context).size.width * 0.78),
       decoration: BoxDecoration(
-        color: bubbleColor,
+        color: bubbleC,
         borderRadius: BorderRadius.only(
           topLeft: const Radius.circular(16),
           topRight: const Radius.circular(16),
