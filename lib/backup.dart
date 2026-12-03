@@ -38,17 +38,57 @@ class Backup {
     await backupNow();
   }
 
-  static Future<Map<String, String>> _headers() async {
-    var a = await _gs.signInSilently();
-    a ??= await _gs.signIn();
+  /// একই Gmail-এ একাধিক MyChat অ্যাকাউন্ট থাকলে যেন একটা আরেকটার ব্যাকআপ না মোছে
+  static String get _myFile => 'mychat_backup_${_sb.auth.currentUser?.id}.json';
+
+  /// interactive=false হলে কখনো Google পপআপ/"Continue" দেখাবে না, না পারলে এরর দেবে
+  static Future<Map<String, String>> _headers({bool interactive = true}) async {
+    var a = _gs.currentUser ?? await _gs.signInSilently();
+    if (a == null) {
+      if (!interactive) throw 'Google অ্যাকাউন্ট যুক্ত নেই';
+      a = await _gs.signIn();
+    }
     if (a == null) throw 'Google sign-in বাতিল হয়েছে';
     return a.authHeaders;
   }
 
-  static Future<String?> _fileId(Map<String, String> h) async {
+  /// একবারই Google অ্যাকাউন্ট বাছাই; পরে সব ব্যাকআপ নিঃশব্দে হবে
+  static Future<String> connect() async {
+    var a = _gs.currentUser ?? await _gs.signInSilently();
+    a ??= await _gs.signIn();
+    if (a == null) throw 'Google sign-in বাতিল হয়েছে';
+    return a.email;
+  }
+
+  static Map<String, dynamic>? _cached;
+
+  /// Drive-এ এই অ্যাকাউন্টের ব্যাকআপ আছে কিনা দেখে (ফাইল নামায় না, শুধু তথ্য দেয়)
+  static Future<Map<String, dynamic>?> peek() async {
+    final h = await _headers();
+    final d = await _download(h);
+    if (d == null) return null;
+    _cached = d;
+    int len(String k) => (d[k] as List? ?? const []).length;
+    final me = _sb.auth.currentUser!.id;
+    return {
+      'saved_at': d['saved_at'],
+      'messages': [for (final m in (d['messages'] as List? ?? const [])) if ((m as Map)['user_id'] == me] .length,
+      'posts': len('statuses'),
+      'chats': len('conversations'),
+    };
+  }
+
+  static Future<void> markEnabled() async {
+    final p = await SharedPreferences.getInstance();
+    await p.setBool('backup_enabled', true);
+    await p.setInt('last_backup', DateTime.now().millisecondsSinceEpoch);
+    enabled.value = true;
+  }
+
+  static Future<String?> _fileId(Map<String, String> h, [String? name]) async {
     final r = await http.get(
         Uri.parse(
-            'https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&fields=files(id,name)&q=name%3D%27$_name%27'),
+            'https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&fields=files(id,name)&q=name%3D%27${name ?? _myFile}%27'),
         headers: h);
     if (r.statusCode != 200) throw 'Drive error ${r.statusCode}: ${r.body}';
     final files = (jsonDecode(r.body)['files'] as List);
@@ -58,7 +98,7 @@ class Backup {
   static Future<void> _upload(Map<String, String> h, String data) async {
     final id = await _fileId(h);
     const b = 'mychat_boundary_8f3a';
-    final meta = id == null ? {'name': _name, 'parents': ['appDataFolder']} : {'name': _name};
+    final meta = id == null ? {'name': _myFile, 'parents': ['appDataFolder']} : {'name': _myFile};
     final body = '--$b\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${jsonEncode(meta)}\r\n'
         '--$b\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n$data\r\n--$b--';
     final url = id == null
@@ -72,11 +112,18 @@ class Backup {
   }
 
   static Future<Map<String, dynamic>?> _download(Map<String, String> h) async {
-    final id = await _fileId(h);
-    if (id == null) return null;
-    final r = await http.get(Uri.parse('https://www.googleapis.com/drive/v3/files/$id?alt=media'), headers: h);
-    if (r.statusCode != 200) throw 'Drive download failed ${r.statusCode}';
-    return jsonDecode(utf8.decode(r.bodyBytes)) as Map<String, dynamic>;
+    Future<Map<String, dynamic>?> get(String? id) async {
+      if (id == null) return null;
+      final r = await http.get(Uri.parse('https://www.googleapis.com/drive/v3/files/$id?alt=media'), headers: h);
+      if (r.statusCode != 200) throw 'Drive download failed ${r.statusCode}';
+      return jsonDecode(utf8.decode(r.bodyBytes)) as Map<String, dynamic>;
+    }
+
+    final d = await get(await _fileId(h));
+    if (d != null) return d;
+    // আগের ভার্সনের ব্যাকআপ (পুরনো নাম): শুধু একই ইমেইলের হলে নেবে
+    final old = await get(await _fileId(h, _name));
+    return (old != null && old['email'] == _sb.auth.currentUser?.email) ? old : null;
   }
 
   static Future<List<Map<String, dynamic>>> _myMessages(String uid) async {
@@ -144,8 +191,8 @@ class Backup {
     return ok;
   }
 
-  static Future<int> backupNow() async {
-    final h = await _headers();
+  static Future<int> backupNow({bool interactive = true}) async {
+    final h = await _headers(interactive: interactive);
     final u = _sb.auth.currentUser!;
     final p = await SharedPreferences.getInstance();
     final prof = await _sb.from('profiles').select().eq('id', u.id).maybeSingle();
@@ -224,7 +271,8 @@ class Backup {
   /// সেটিংস + প্রোফাইল ফেরত আনে, আর সার্ভার থেকে মুছে যাওয়া **তোমার নিজের** মেসেজ আবার বসায়।
   static Future<String> restore() async {
     final h = await _headers();
-    final d = await _download(h);
+    final d = _cached ?? await _download(h);
+    _cached = null;
     if (d == null) return t('এই Google অ্যাকাউন্টে কোনো ব্যাকআপ পাওয়া যায়নি', 'No backup found in this Google account');
     final u = _sb.auth.currentUser!;
     final s = (d['settings'] ?? {}) as Map;
@@ -314,8 +362,8 @@ class Backup {
       if (p.getBool('auto_backup') == false) return;
       final last = p.getInt('last_backup') ?? 0;
       if (DateTime.now().millisecondsSinceEpoch - last < 86400000) return;
-      if (await _gs.signInSilently() == null) return;
-      await backupNow();
+      if ((_gs.currentUser ?? await _gs.signInSilently()) == null) return;
+      await backupNow(interactive: false);
     } catch (_) {}
   }
 }

@@ -13,6 +13,7 @@ import 'bg_service.dart';
 import 'call_service.dart';
 import 'chat_page.dart';
 import 'backup.dart';
+import 'backup_setup.dart';
 import 'config.dart';
 import 'i18n.dart';
 import 'group_profile.dart' show loadGroupMeta;
@@ -591,31 +592,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     _askBackup();
   }
 
-  // স্ট্যাটাস ফিচারের জন্য অ্যাপ নিজেই ব্যাকআপ পারমিশন চায়
+  // লগইন/সাইন আপের পর ব্যাকআপ চালু না থাকলে সেটআপ স্ক্রিন (Restore সহ) দেখায়
   Future<void> _askBackup() async {
     if (Backup.enabled.value || !mounted) return;
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (c) => AlertDialog(
-        title: m.Text(t('ব্যাকআপ পারমিশন', 'Backup permission')),
-        content: m.Text(t(
-            'স্ট্যাটাস দেখা ও দেওয়ার জন্য ব্যাকআপ চালু করতে হবে। তোমার Google Drive-এ ব্যাকআপ রাখার অনুমতি দেবে?',
-            'Backup must be enabled to view and post Status. Allow saving backup to your Google Drive?')),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(c, false), child: m.Text(t('পরে', 'Later'))),
-          FilledButton(onPressed: () => Navigator.pop(c, true), child: m.Text(t('অনুমতি দাও', 'Allow'))),
-        ],
-      ),
-    );
-    if (ok != true || !mounted) return;
-    try {
-      await Backup.enable();
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: m.Text(t('ব্যাকআপ হয়নি: $e', 'Backup failed: $e'))));
-      }
-    }
+    await Navigator.push(
+        context, MaterialPageRoute(fullscreenDialog: true, builder: (_) => const BackupSetupPage()));
   }
 
   Future<void> _setupPush() async {
