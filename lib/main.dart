@@ -251,17 +251,24 @@ class MyChatApp extends StatelessWidget {
   }
 }
 
+/// সাইন আপের কোড যাচাই চলার সময় true
+final signupHold = ValueNotifier<bool>(false);
+
 class AuthGate extends StatelessWidget {
   const AuthGate({super.key});
 
   @override
   Widget build(BuildContext context) {
-    return StreamBuilder<AuthState>(
-      stream: supabase.auth.onAuthStateChange,
-      builder: (context, snapshot) {
-        final session = supabase.auth.currentSession;
-        return session == null ? const LoginPage() : const HomePage();
-      },
+    return ValueListenableBuilder<bool>(
+      valueListenable: signupHold,
+      builder: (context, hold, _) => StreamBuilder<AuthState>(
+        stream: supabase.auth.onAuthStateChange,
+        builder: (context, snapshot) {
+          final session = supabase.auth.currentSession;
+          // সাইন আপ শেষ না হওয়া পর্যন্ত (কোড যাচাই + পাসওয়ার্ড সেট) লগইন পেজেই থাকবে
+          return (session == null || hold) ? const LoginPage() : const HomePage();
+        },
+      ),
     );
   }
 }
@@ -318,30 +325,15 @@ class _LoginPageState extends State<LoginPage> {
     setState(() => _loading = true);
     try {
       if (_isSignUp) {
-        final r = await supabase.auth.signUp(
-          email: email,
-          password: password,
-          data: {'username': username},
-        );
-        if (r.user != null && (r.user!.identities?.isEmpty ?? false)) {
-          _msg(t('এই ইমেইল আগেই নিবন্ধিত, লগইন করো', 'This email is already registered. Please log in.'));
-        } else if (r.session == null) {
-          setState(() => _verify = true);
-          _startCooldown();
-        }
+        // সাইন আপ: আগে ইমেইলে কোড যাবে, কোড মিললে তবেই অ্যাকাউন্ট তৈরি হবে
+        await _sendCode(email, username);
       } else {
-        await supabase.auth.signInWithPassword(
-          email: email,
-          password: password,
-        );
+        // লগইনে কোনো ভেরিফিকেশন নেই
+        await supabase.auth.signInWithPassword(email: email, password: password);
       }
     } on AuthException catch (e) {
-      if (e.message.toLowerCase().contains('not confirmed')) {
-        try {
-          await supabase.auth.resend(type: OtpType.signup, email: email);
-        } catch (_) {}
-        setState(() => _verify = true);
-        _startCooldown();
+      if (!_isSignUp && e.message.toLowerCase().contains('not confirmed')) {
+        _msg(t('এই ইমেইলের সাইন আপ শেষ হয়নি। আবার সাইন আপ করো।', 'Sign up was not completed for this email. Please sign up again.'));
       } else {
         _msg(e.message);
       }
@@ -351,23 +343,61 @@ class _LoginPageState extends State<LoginPage> {
     if (mounted) setState(() => _loading = false);
   }
 
+  Future<void> _sendCode(String email, String username) async {
+    await supabase.auth.signInWithOtp(email: email, shouldCreateUser: true, data: {'username': username});
+    if (!mounted) return;
+    setState(() {
+      _verify = true;
+      _code.clear();
+    });
+    _startCooldown();
+  }
+
   Future<void> _confirm() async {
+    final code = _code.text.trim();
+    if (code.length < 6) {
+      _msg(t('ইমেইলে আসা কোডটা দাও', 'Enter the code from your email'));
+      return;
+    }
     setState(() => _loading = true);
+    signupHold.value = true;
     try {
-      await supabase.auth.verifyOTP(
-          type: OtpType.signup, email: _email.text.trim(), token: _code.text.trim());
-      // AuthGate নিজে চ্যাটে নিয়ে যাবে
+      final r = await supabase.auth.verifyOTP(type: OtpType.email, email: _email.text.trim(), token: code);
+      final u = r.user ?? supabase.auth.currentUser;
+      if (u == null) throw const AuthException('Verification failed');
+      final age = DateTime.now().toUtc().difference(DateTime.parse(u.createdAt).toUtc());
+      if (age > const Duration(minutes: 15)) {
+        // এই ইমেইলে অ্যাকাউন্ট আগেই ছিল: পাসওয়ার্ড বদলাবো না
+        await supabase.auth.signOut();
+        if (mounted) {
+          setState(() {
+            _verify = false;
+            _isSignUp = false;
+          });
+        }
+        _msg(t('এই ইমেইলে আগেই অ্যাকাউন্ট আছে, লগইন করো', 'An account already exists for this email. Please log in.'));
+      } else {
+        try {
+          await supabase.auth.updateUser(UserAttributes(
+              password: _password.text, data: {'username': _username.text.trim()}));
+        } catch (e) {
+          await supabase.auth.signOut();
+          rethrow;
+        }
+      }
     } on AuthException catch (e) {
       _msg(e.message);
     } catch (e) {
       _msg('কিছু একটা সমস্যা হয়েছে: $e');
     }
+    signupHold.value = false;
     if (mounted) setState(() => _loading = false);
   }
 
   Future<void> _resend() async {
     try {
-      await supabase.auth.resend(type: OtpType.signup, email: _email.text.trim());
+      await supabase.auth.signInWithOtp(
+          email: _email.text.trim(), shouldCreateUser: true, data: {'username': _username.text.trim()});
       _startCooldown();
     } on AuthException catch (e) {
       _msg(e.message);
