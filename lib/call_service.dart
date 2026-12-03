@@ -1,8 +1,10 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart' hide Text;
 import 'package:flutter/material.dart' as m show Text;
 import 'package:flutter/services.dart';
+import 'package:audioplayers/audioplayers.dart' as ap;
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
@@ -282,8 +284,8 @@ class CallSession {
   // ---------- রিং ----------
   void startRing() {
     _ring?.cancel();
+    _playTone(true);
     void once() {
-      SystemSound.play(SystemSoundType.alert);
       HapticFeedback.vibrate();
     }
 
@@ -297,6 +299,38 @@ class CallSession {
   void _stopRing() {
     _ring?.cancel();
     _timeout?.cancel();
+    _stopTone();
+  }
+
+  // ইনকামিং রিংটোন (incoming=true) / কলার যে রিংব্যাক টোন শোনে (false)
+  ap.AudioPlayer? _tone;
+
+  Future<void> _playTone(bool incoming) async {
+    try {
+      _stopTone();
+      final p = ap.AudioPlayer();
+      _tone = p;
+      await p.setReleaseMode(ap.ReleaseMode.loop);
+      await p.setAudioContext(ap.AudioContext(
+        android: ap.AudioContextAndroid(
+          usageType: incoming ? ap.AndroidUsageType.notificationRingtone : ap.AndroidUsageType.voiceCommunication,
+          contentType: incoming ? ap.AndroidContentType.sonification : ap.AndroidContentType.speech,
+          audioFocus: ap.AndroidAudioFocus.none,
+        ),
+      ));
+      if (_closed || _tone != p) {
+        await p.dispose();
+        return;
+      }
+      await p.play(ap.AssetSource(incoming ? 'ringtone.wav' : 'ringback.wav'));
+    } catch (_) {}
+  }
+
+  void _stopTone() {
+    final p = _tone;
+    _tone = null;
+    if (p == null) return;
+    p.stop().then((_) => p.dispose(), onError: (_) {});
   }
 
   // ---------- মিডিয়া + PeerConnection ----------
@@ -380,6 +414,7 @@ class CallSession {
         return;
       }
       _inviteSent = true;
+      _playTone(false);
       for (final c in _outIce) {
         _send(c);
       }
@@ -434,6 +469,7 @@ class CallSession {
         _pendingIce.clear();
         _timeout?.cancel();
         _resend?.cancel();
+        _stopTone();
         if (state.value == 'calling' || state.value == 'ringing') {
           state.value = 'connecting';
           _startConnTimer();
@@ -547,7 +583,9 @@ class CallPage extends StatefulWidget {
   State<CallPage> createState() => _CallPageState();
 }
 
-class _CallPageState extends State<CallPage> {
+class _CallPageState extends State<CallPage> with SingleTickerProviderStateMixin {
+  late final AnimationController _wave =
+      AnimationController(vsync: this, duration: const Duration(milliseconds: 1400))..repeat();
   final _lr = RTCVideoRenderer();
   final _rr = RTCVideoRenderer();
   CallSession get s => widget.session;
@@ -591,6 +629,7 @@ class _CallPageState extends State<CallPage> {
     _rr.srcObject = null;
     _lr.dispose();
     _rr.dispose();
+    _wave.dispose();
     super.dispose();
   }
 
@@ -617,6 +656,90 @@ class _CallPageState extends State<CallPage> {
       default:
         return t('কল শেষ', 'Call ended');
     }
+  }
+
+  Widget _inIcon(IconData icon, String label, VoidCallback onTap, Color c, double size) => Column(mainAxisSize: MainAxisSize.min, children: [
+        GestureDetector(
+          onTap: onTap,
+          child: Container(
+            width: size,
+            height: size,
+            decoration: BoxDecoration(shape: BoxShape.circle, color: c, boxShadow: [BoxShadow(color: c.withAlpha(120), blurRadius: 22)]),
+            child: Icon(icon, color: Colors.white, size: size * 0.45),
+          ),
+        ),
+        const SizedBox(height: 8),
+        m.Text(label, style: const TextStyle(color: Colors.white70, fontSize: 14)),
+      ]);
+
+  // ইনকামিং কল স্ক্রিন (নিওন কার্ড ডিজাইন)
+  Widget _incomingView() {
+    return Container(
+      decoration: const BoxDecoration(
+          gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [Color(0xFF0A0618), Color(0xFF1B0B3D)])),
+      child: SafeArea(
+        child: Center(
+          child: Container(
+            margin: const EdgeInsets.all(20),
+            padding: const EdgeInsets.fromLTRB(20, 34, 20, 30),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(36),
+              border: Border.all(color: const Color(0x99B65CFF), width: 1.5),
+              gradient: const LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight, colors: [Color(0xFF14092E), Color(0xFF1F0F4A)]),
+              boxShadow: const [BoxShadow(color: Color(0x55B65CFF), blurRadius: 40)],
+            ),
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              Stack(clipBehavior: Clip.none, children: [
+                Container(
+                  padding: const EdgeInsets.all(4),
+                  decoration: const BoxDecoration(
+                      shape: BoxShape.circle,
+                      gradient: LinearGradient(colors: [Color(0xFFFF6FD8), Color(0xFF7B5CFF)]),
+                      boxShadow: [BoxShadow(color: Color(0x66B65CFF), blurRadius: 28)]),
+                  child: Avatar(s.peerName, uid: s.peerId, radius: 62, profile: false),
+                ),
+                Positioned(
+                  right: 6,
+                  bottom: 6,
+                  child: Container(
+                      width: 24,
+                      height: 24,
+                      decoration: BoxDecoration(color: const Color(0xFF2BE36B), shape: BoxShape.circle, border: Border.all(color: const Color(0xFF14092E), width: 3))),
+                ),
+              ]),
+              const SizedBox(height: 22),
+              m.Text(s.peerName,
+                  textAlign: TextAlign.center, style: const TextStyle(color: Colors.white, fontSize: 30, fontWeight: FontWeight.w700)),
+              const SizedBox(height: 8),
+              m.Text('📞 ${s.video ? t('ইনকামিং ভিডিও কল...', 'Incoming Video Call...') : t('ইনকামিং কল...', 'Incoming Call...')}',
+                  style: const TextStyle(color: Color(0xFFCFC3F5), fontSize: 18)),
+              const SizedBox(height: 22),
+              AnimatedBuilder(
+                animation: _wave,
+                builder: (_, __) => Row(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: List.generate(21, (i) {
+                    final h = 8 + 30 * (0.5 + 0.5 * math.sin(_wave.value * 2 * math.pi + i * 0.6)) * (1 - ((i - 10).abs() / 14));
+                    return Container(
+                        width: 4,
+                        height: h,
+                        margin: const EdgeInsets.symmetric(horizontal: 2),
+                        decoration: BoxDecoration(color: const Color(0xFFC36BFF), borderRadius: BorderRadius.circular(2)));
+                  }),
+                ),
+              ),
+              const SizedBox(height: 30),
+              Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, crossAxisAlignment: CrossAxisAlignment.end, children: [
+                _inIcon(Icons.call_end, t('কাটো', 'Decline'), s.end, const Color(0xFFE5294B), 76),
+                _inIcon(Icons.message, t('মেসেজ', 'Message'), s.end, const Color(0xFF2A2347), 54),
+                _inIcon(s.video ? Icons.videocam : Icons.call, t('ধরো', 'Accept'), s.accept, const Color(0xFF1FC76A), 76),
+              ]),
+            ]),
+          ),
+        ),
+      ),
+    );
   }
 
   Widget _btn(IconData icon, VoidCallback onTap, {Color? bg, bool on = false}) => Padding(
@@ -647,6 +770,7 @@ class _CallPageState extends State<CallPage> {
           builder: (context, _) {
             final showRemote = s.video && s.remote.value != null && s.state.value == 'connected';
             final incoming = s.state.value == 'incoming';
+            if (incoming) return _incomingView();
             return Stack(children: [
               if (showRemote)
                 Positioned.fill(
