@@ -28,3 +28,6 @@ dependencies:
 
 flutter:
   uses-material-design: true
+  assets:
+    - assets/ringtone.wav
+    - assets/ringback.wav
