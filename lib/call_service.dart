@@ -29,76 +29,90 @@ class CallService {
   static final CallService I = CallService._();
 
   RealtimeChannel? _my;
-  final Map<String, RealtimeChannel> _out = {};
-  final Map<String, Future<void>> _ready = {};
   CallSession? current;
+  final Map<String, List<Map<String, dynamic>>> _early = {}; // ইনভাইটের আগে আসা ICE
 
-  /// লগইনের পর একবার চালাও: নিজের কল-চ্যানেলে ইনকামিং সিগন্যাল শোনে
+  /// লগইনের পর একবার চালাও: call_signals টেবিলে নিজের নামে আসা সিগন্যাল শোনে
   void start() {
     if (_my != null) return;
     _my = supabase
-        .channel('call-$myId')
-        .onBroadcast(event: 'sig', callback: (p) => _onSignal(p))
+        .channel('call-sig-$myId')
+        .onPostgresChanges(
+          event: PostgresChangeEvent.insert,
+          schema: 'public',
+          table: 'call_signals',
+          filter: PostgresChangeFilter(type: PostgresChangeFilterType.eq, column: 'to_user', value: myId),
+          callback: (p) => _onRow(p.newRecord),
+        )
         .subscribe((status, err) {
-      if (status == RealtimeSubscribeStatus.channelError ||
-          status == RealtimeSubscribeStatus.timedOut ||
-          status == RealtimeSubscribeStatus.closed) {
+      if (status == RealtimeSubscribeStatus.subscribed) _catchUp();
+      if (status == RealtimeSubscribeStatus.channelError || status == RealtimeSubscribeStatus.timedOut) {
         Future.delayed(const Duration(seconds: 3), refresh);
       }
     });
   }
 
-  /// অ্যাপ ফিরে এলে বা কানেকশন গেলে আবার সাবস্ক্রাইব
+  /// অ্যাপ ফিরে এলে আবার সাবস্ক্রাইব
   void refresh() {
     if (_my == null) return;
-    supabase.removeChannel(_my!);
+    final old = _my!;
     _my = null;
-    start();
+    supabase.removeChannel(old).whenComplete(start);
   }
 
   void stop() {
     if (_my != null) supabase.removeChannel(_my!);
     _my = null;
-    for (final c in _out.values) {
-      supabase.removeChannel(c);
-    }
-    _out.clear();
-    _ready.clear();
   }
 
-  Future<void> send(String to, Map<String, dynamic> data) async {
+  /// অ্যাপ বন্ধ/অফলাইন থাকলে যে কল এসেছিল (শেষ ৪৫ সেকেন্ড) সেটা এখন রিং করাও
+  Future<void> _catchUp() async {
     try {
-      final ch = _out.putIfAbsent(to, () {
-        final c = supabase.channel('call-$to');
-        final done = Completer<void>();
-        _ready[to] = done.future;
-        c.subscribe((status, err) {
-          if (status == RealtimeSubscribeStatus.subscribed && !done.isCompleted) done.complete();
-        });
-        return c;
+      final since = DateTime.now().toUtc().subtract(const Duration(seconds: 45)).toIso8601String();
+      final rows = await supabase
+          .from('call_signals')
+          .select()
+          .eq('to_user', myId)
+          .gt('created_at', since)
+          .order('created_at', ascending: true);
+      final ended = <String>{
+        for (final r in rows)
+          if (r['kind'] == 'cancel' || r['kind'] == 'end') r['call_id'] as String
+      };
+      for (final r in rows) {
+        if (r['kind'] == 'invite' && !ended.contains(r['call_id'])) _onRow(Map<String, dynamic>.from(r));
+      }
+    } catch (_) {}
+  }
+
+  /// সিগন্যাল পাঠানো। সফল হলে null, ব্যর্থ হলে এররের লেখা
+  Future<String?> send(String to, Map<String, dynamic> data) async {
+    try {
+      await supabase.from('call_signals').insert({
+        'call_id': data['callId'],
+        'from_user': myId,
+        'to_user': to,
+        'kind': data['type'],
+        'payload': data,
       });
-      await _ready[to]?.timeout(const Duration(seconds: 8), onTimeout: () {});
-      final res = await ch.sendBroadcastMessage(event: 'sig', payload: {...data, 'from': myId});
-      if (res != ChannelResponse.ok) _dropOut(to);
-    } catch (_) {
-      _dropOut(to);
+      return null;
+    } catch (e) {
+      return '$e';
     }
   }
 
-  void _dropOut(String to) {
-    final c = _out.remove(to);
-    _ready.remove(to);
-    if (c != null) supabase.removeChannel(c);
+  void cleanup(String callId) {
+    supabase.from('call_signals').delete().eq('call_id', callId).then((_) {}, onError: (_) {});
   }
 
-  void _onSignal(Map<String, dynamic> p) {
-    final d = (p['payload'] is Map) ? Map<String, dynamic>.from(p['payload'] as Map) : p;
+  void _onRow(Map<String, dynamic> r) {
+    final pl = r['payload'];
+    final d = <String, dynamic>{if (pl is Map) ...Map<String, dynamic>.from(pl), 'type': r['kind'], 'callId': r['call_id'], 'from': r['from_user']};
     final type = d['type'];
     final id = d['callId'];
     if (id == null) return;
     if (type == 'invite') {
       if (current?.callId == id) {
-        // একই ইনভাইট আবার এলে শুধু "রিং হচ্ছে" জানাও
         if (current!.state.value == 'incoming') send(d['from'] as String, {'type': 'ringing', 'callId': id});
         return;
       }
@@ -117,10 +131,16 @@ class CallService {
       send(s.peerId, {'type': 'ringing', 'callId': id});
       s.startRing();
       navKey.currentState?.push(MaterialPageRoute(fullscreenDialog: true, builder: (_) => CallPage(session: s)));
+      for (final e in _early.remove(id) ?? const <Map<String, dynamic>>[]) {
+        s.handle(e);
+      }
       return;
     }
     final s = current;
-    if (s == null || s.callId != id) return;
+    if (s == null || s.callId != id) {
+      if (type == 'ice') _early.putIfAbsent(id as String, () => []).add(d);
+      return;
+    }
     s.handle(d);
   }
 
@@ -174,7 +194,7 @@ class CallSession {
       required this.isCaller,
       this.convId});
 
-  Future<void> _send(Map<String, dynamic> d) => CallService.I.send(peerId, {...d, 'callId': callId});
+  Future<String?> _send(Map<String, dynamic> d) => CallService.I.send(peerId, {...d, 'callId': callId});
 
   // ---------- রিং ----------
   void startRing() {
@@ -261,15 +281,20 @@ class CallSession {
           });
         } catch (_) {}
       }
-      await _send(_inviteMsg!);
+      final se = await _send(_inviteMsg!);
+      if (se != null) {
+        err = t('সিগন্যাল পাঠানো যায়নি (call_signals টেবিল আছে?): $se', 'Signal failed (is the call_signals table created?): $se');
+        await _finish('failed');
+        return;
+      }
       _inviteSent = true;
       for (final c in _outIce) {
         _send(c);
       }
       _outIce.clear();
       // উত্তর/রিং না আসা পর্যন্ত ইনভাইট বারবার পাঠাও (অ্যাপ পরে খুললেও রিং হবে)
-      _resend = Timer.periodic(const Duration(milliseconds: 2500), (_) {
-        if ((state.value == 'calling' || state.value == 'ringing') && _inviteMsg != null) _send(_inviteMsg!);
+      _resend = Timer.periodic(const Duration(seconds: 8), (_) {
+        if (state.value == 'calling' && _inviteMsg != null) _send(_inviteMsg!);
       });
       _timeout = Timer(const Duration(seconds: 45), () {
         if (state.value == 'calling' || state.value == 'ringing') end();
@@ -400,6 +425,7 @@ class CallSession {
     } catch (_) {}
     state.value = finalState;
     CallService.I._clear(this);
+    CallService.I.cleanup(callId);
     if (isCaller && convId != null) {
       final kind = video ? t('ভিডিও', 'video') : t('ভয়েস', 'voice');
       final text = was
