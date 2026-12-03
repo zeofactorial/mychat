@@ -20,6 +20,8 @@ const List<Map<String, dynamic>> kIceServers = [
   // {'urls': 'turns:YOUR_TURN_HOST:443?transport=tcp', 'username': 'YOUR_USER', 'credential': 'YOUR_PASS'},
 ];
 
+Widget m_text(String s) => m.Text(s);
+
 String _fmt(int s) => '${(s ~/ 60).toString().padLeft(2, '0')}:${(s % 60).toString().padLeft(2, '0')}';
 
 class CallService {
@@ -37,7 +39,21 @@ class CallService {
     _my = supabase
         .channel('call-$myId')
         .onBroadcast(event: 'sig', callback: (p) => _onSignal(p))
-        .subscribe();
+        .subscribe((status, err) {
+      if (status == RealtimeSubscribeStatus.channelError ||
+          status == RealtimeSubscribeStatus.timedOut ||
+          status == RealtimeSubscribeStatus.closed) {
+        Future.delayed(const Duration(seconds: 3), refresh);
+      }
+    });
+  }
+
+  /// অ্যাপ ফিরে এলে বা কানেকশন গেলে আবার সাবস্ক্রাইব
+  void refresh() {
+    if (_my == null) return;
+    supabase.removeChannel(_my!);
+    _my = null;
+    start();
   }
 
   void stop() {
@@ -62,8 +78,17 @@ class CallService {
         return c;
       });
       await _ready[to]?.timeout(const Duration(seconds: 8), onTimeout: () {});
-      await ch.sendBroadcastMessage(event: 'sig', payload: {...data, 'from': myId});
-    } catch (_) {}
+      final res = await ch.sendBroadcastMessage(event: 'sig', payload: {...data, 'from': myId});
+      if (res != ChannelResponse.ok) _dropOut(to);
+    } catch (_) {
+      _dropOut(to);
+    }
+  }
+
+  void _dropOut(String to) {
+    final c = _out.remove(to);
+    _ready.remove(to);
+    if (c != null) supabase.removeChannel(c);
   }
 
   void _onSignal(Map<String, dynamic> p) {
@@ -72,7 +97,11 @@ class CallService {
     final id = d['callId'];
     if (id == null) return;
     if (type == 'invite') {
-      if (current?.callId == id) return;
+      if (current?.callId == id) {
+        // একই ইনভাইট আবার এলে শুধু "রিং হচ্ছে" জানাও
+        if (current!.state.value == 'incoming') send(d['from'] as String, {'type': 'ringing', 'callId': id});
+        return;
+      }
       if (current != null) {
         send(d['from'] as String, {'type': 'busy', 'callId': id});
         return;
@@ -85,6 +114,7 @@ class CallService {
         isCaller: false,
       )..offer = {'sdp': d['sdp'], 'sdpType': d['sdpType']};
       current = s;
+      send(s.peerId, {'type': 'ringing', 'callId': id});
       s.startRing();
       navKey.currentState?.push(MaterialPageRoute(fullscreenDialog: true, builder: (_) => CallPage(session: s)));
       return;
@@ -132,7 +162,9 @@ class CallSession {
   DateTime? _connectedAt;
   final List<RTCIceCandidate> _pendingIce = [];
   final List<Map<String, dynamic>> _outIce = [];
-  Timer? _tick, _ring, _timeout;
+  Timer? _tick, _ring, _timeout, _resend;
+  String? err;
+  Map<String, dynamic>? _inviteMsg;
 
   CallSession(
       {required this.callId,
@@ -217,17 +249,34 @@ class CallSession {
       await _makePc();
       final o = await _pc!.createOffer({'offerToReceiveAudio': 1, 'offerToReceiveVideo': video ? 1 : 0});
       await _pc!.setLocalDescription(o);
-      await _send({'type': 'invite', 'name': myName, 'video': video, 'sdp': o.sdp, 'sdpType': o.type});
+      _inviteMsg = {'type': 'invite', 'name': myName, 'video': video, 'sdp': o.sdp, 'sdpType': o.type};
+      // অফলাইন থাকলে পুশ নোটিফিকেশনের জন্য একটা মেসেজ পাঠাও
+      if (convId != null && !onlineUsers.value.contains(peerId)) {
+        try {
+          await supabase.from('messages').insert({
+            'conversation_id': convId,
+            'user_id': myId,
+            'username': myName,
+            'content': '${video ? '🎥' : '📞'} $myName ${t('তোমাকে কল করছে...', 'is calling you...')}'
+          });
+        } catch (_) {}
+      }
+      await _send(_inviteMsg!);
       _inviteSent = true;
       for (final c in _outIce) {
         _send(c);
       }
       _outIce.clear();
-      _timeout = Timer(const Duration(seconds: 40), () {
-        if (state.value == 'calling') end();
+      // উত্তর/রিং না আসা পর্যন্ত ইনভাইট বারবার পাঠাও (অ্যাপ পরে খুললেও রিং হবে)
+      _resend = Timer.periodic(const Duration(milliseconds: 2500), (_) {
+        if ((state.value == 'calling' || state.value == 'ringing') && _inviteMsg != null) _send(_inviteMsg!);
       });
-    } catch (_) {
-      end();
+      _timeout = Timer(const Duration(seconds: 45), () {
+        if (state.value == 'calling' || state.value == 'ringing') end();
+      });
+    } catch (e) {
+      err = '$e';
+      await _finish('failed');
     }
   }
 
@@ -264,7 +313,10 @@ class CallSession {
         }
         _pendingIce.clear();
         _timeout?.cancel();
-        if (state.value == 'calling') state.value = 'connecting';
+        _resend?.cancel();
+        if (state.value == 'calling' || state.value == 'ringing') state.value = 'connecting';
+      } else if (type == 'ringing') {
+        if (state.value == 'calling') state.value = 'ringing';
       } else if (type == 'ice') {
         final c = RTCIceCandidate(d['cand'] as String?, d['mid'] as String?, d['idx'] as int?);
         if (_remoteSet && _pc != null) {
@@ -327,7 +379,14 @@ class CallSession {
     _closed = true;
     final was = _connectedAt != null;
     final dur = seconds.value;
+    if (finalState == 'failed') {
+      final m = navKey.currentContext;
+      if (m != null) {
+        ScaffoldMessenger.maybeOf(m)?.showSnackBar(SnackBar(content: m_text('${t('কল শুরু করা যায়নি', 'Could not start call')}: ${err ?? ''}')));
+      }
+    }
     _tick?.cancel();
+    _resend?.cancel();
     _stopRing();
     try {
       for (final t in local.value?.getTracks() ?? <MediaStreamTrack>[]) {
@@ -389,7 +448,7 @@ class _CallPageState extends State<CallPage> {
   }
 
   void _onState() {
-    const done = ['ended', 'cancelled', 'declined', 'busy'];
+    const done = ['ended', 'cancelled', 'declined', 'busy', 'failed'];
     if (done.contains(s.state.value)) {
       Future.delayed(const Duration(milliseconds: 1200), () {
         if (mounted && Navigator.canPop(context)) Navigator.pop(context);
@@ -412,7 +471,13 @@ class _CallPageState extends State<CallPage> {
   String _status() {
     switch (s.state.value) {
       case 'calling':
-        return t('কল হচ্ছে...', 'Calling...');
+      case 'ringing':
+        // সামনের জন অনলাইন (বা রিং হচ্ছে) হলে Ringing, নইলে Calling
+        return (s.state.value == 'ringing' || onlineUsers.value.contains(s.peerId))
+            ? t('রিং হচ্ছে...', 'Ringing...')
+            : t('কল হচ্ছে...', 'Calling...');
+      case 'failed':
+        return s.err != null ? s.err! : t('কল হয়নি', 'Call failed');
       case 'incoming':
         return s.video ? t('ইনকামিং ভিডিও কল', 'Incoming video call') : t('ইনকামিং ভয়েস কল', 'Incoming voice call');
       case 'connecting':
@@ -450,7 +515,7 @@ class _CallPageState extends State<CallPage> {
       child: Scaffold(
         backgroundColor: const Color(0xFF0B141A),
         body: AnimatedBuilder(
-          animation: Listenable.merge([s.state, s.remote, s.local, s.muted, s.camOff, s.speaker, s.seconds]),
+          animation: Listenable.merge([s.state, s.remote, s.local, s.muted, s.camOff, s.speaker, s.seconds, onlineUsers]),
           builder: (context, _) {
             final showRemote = s.video && s.remote.value != null && s.state.value == 'connected';
             final incoming = s.state.value == 'incoming';

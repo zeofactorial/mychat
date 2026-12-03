@@ -697,6 +697,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       _presence?.track({'uid': myId});
+      CallService.I.refresh();
       _loadConvs();
     } else if (state == AppLifecycleState.paused) {
       _touchSeen();
