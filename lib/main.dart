@@ -1015,7 +1015,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     return ListView(
       padding: const EdgeInsets.only(bottom: 90),
       children: [
-        _title(t('গ্রুপ', 'Groups')),
+        _title(t('সার্কেল', 'Circle')),
         if (groups.isEmpty)
           Padding(
             padding: const EdgeInsets.all(24),
@@ -1065,9 +1065,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 selectedIcon: const Icon(Icons.chat_bubble),
                 label: t('চ্যাট', 'Chats')),
             NavigationDestination(
-                icon: const Icon(Icons.groups_outlined),
-                selectedIcon: const Icon(Icons.groups),
-                label: t('গ্রুপ', 'Groups')),
+                icon: const Icon(Icons.bubble_chart_outlined),
+                selectedIcon: const Icon(Icons.bubble_chart),
+                label: t('সার্কেল', 'Circle')),
             NavigationDestination(
                 icon: const Icon(Icons.schedule),
                 selectedIcon: const Icon(Icons.schedule),

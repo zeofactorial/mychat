@@ -6,6 +6,7 @@ import 'i18n.dart';
 import 'chat_page.dart' show ImageViewPage;
 import 'main.dart' show profiles, myId;
 import 'group_profile.dart' show groupMeta, groupMetaTick;
+import 'user_profile_page.dart' show UserProfilePage;
 import 'shapes.dart';
 
 // গাছের পাতার আকৃতি, ৩০ ডিগ্রি বাঁকানো
@@ -40,6 +41,7 @@ class Avatar extends StatelessWidget {
   final String? uid;
   final String? gid; // গ্রুপের id (গ্রুপের ছবি/আকৃতির জন্য)
   final String? url;
+  final bool profile; // ট্যাপ করলে ওই ইউজারের প্রোফাইল খুলবে
   final bool viewable; // ট্যাপ করলে বড় করে দেখা যাবে
 
   const Avatar(this.name,
@@ -50,7 +52,8 @@ class Avatar extends StatelessWidget {
       this.uid,
       this.gid,
       this.url,
-      this.viewable = false});
+      this.viewable = false,
+      this.profile = true});
 
   Widget _placeholder(ColorScheme scheme) {
     return Container(
@@ -68,6 +71,12 @@ class Avatar extends StatelessWidget {
     final core = gid != null
         ? ValueListenableBuilder<int>(valueListenable: groupMetaTick, builder: (c, _, __) => _core(c))
         : _core(context);
+    if (!viewable && profile && uid != null && !group) {
+      return GestureDetector(
+        onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => UserProfilePage(uid: uid!))),
+        child: core,
+      );
+    }
     if (!viewable || uid == null) return core;
     final u = profiles[uid]?['avatar_url'];
     if (u is! String || u.isEmpty) return core;

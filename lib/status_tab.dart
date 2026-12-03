@@ -292,7 +292,7 @@ class _StatusTabState extends State<StatusTab> {
       child: Container(
         padding: const EdgeInsets.all(2),
         decoration: BoxDecoration(shape: BoxShape.circle, color: Theme.of(context).scaffoldBackgroundColor),
-        child: Avatar(name, uid: uid, radius: radius),
+        child: Avatar(name, uid: uid, radius: radius, profile: false),
       ),
     );
   }
@@ -535,7 +535,7 @@ class _StatusViewerState extends State<StatusViewer> {
         backgroundColor: Colors.black,
         foregroundColor: Colors.white,
         title: Row(children: [
-          Avatar(nameOf(widget.uid), uid: widget.uid, radius: 16),
+          Avatar(nameOf(widget.uid), uid: widget.uid, radius: 16, profile: false),
           const SizedBox(width: 10),
           Expanded(
             child: m.Text(mine ? t('আমার স্ট্যাটাস', 'My status') : nameOf(widget.uid),
@@ -738,14 +738,18 @@ class _StatusCardState extends State<_StatusCard> {
           Padding(
             padding: const EdgeInsets.fromLTRB(12, 10, 4, 6),
             child: Row(children: [
-              Avatar(nameOf(uid), uid: uid, radius: 20, viewable: true),
+              Avatar(nameOf(uid), uid: uid, radius: 20),
               const SizedBox(width: 10),
               Expanded(
-                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  m.Text(uid == myId ? t('তুমি', 'You') : nameOf(uid),
-                      style: const TextStyle(fontWeight: FontWeight.w600)),
-                  m.Text(timeAgo(st['created_at']), style: TextStyle(fontSize: 12, color: hint)),
-                ]),
+                child: InkWell(
+                  onTap: () => Navigator.push(
+                      context, MaterialPageRoute(builder: (_) => UserProfilePage(uid: uid))),
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    m.Text(uid == myId ? t('তুমি', 'You') : nameOf(uid),
+                        style: const TextStyle(fontWeight: FontWeight.w600)),
+                    m.Text(timeAgo(st['created_at']), style: TextStyle(fontSize: 12, color: hint)),
+                  ]),
+                ),
               ),
               if (uid == myId) IconButton(icon: const Icon(Icons.delete_outline), onPressed: widget.onDelete),
             ]),

@@ -99,7 +99,7 @@ class _SettingsHubState extends State<SettingsHub> {
                   padding: const EdgeInsets.all(16),
                   decoration: BoxDecoration(color: cardBg(context), borderRadius: BorderRadius.circular(20)),
                   child: Row(children: [
-                    Avatar(myName, uid: myId, radius: 36, online: true),
+                    Avatar(myName, uid: myId, radius: 36, online: true, profile: false),
                     const SizedBox(width: 16),
                     Expanded(
                       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [

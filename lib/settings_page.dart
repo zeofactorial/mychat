@@ -149,7 +149,7 @@ class _SettingsPageState extends State<SettingsPage> {
             Center(
               child: GestureDetector(
                 onTap: _busy ? null : _pickAvatar,
-                child: Avatar(myName, uid: myId, radius: 56),
+                child: Avatar(myName, uid: myId, radius: 56, profile: false),
               ),
             ),
             Center(

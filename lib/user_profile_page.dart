@@ -47,6 +47,7 @@ Future<Map<String, dynamic>?> pickConversation(BuildContext context) async {
                   cv['is_group'] == true ? ((cv['name'] as String?) ?? '') : nameOf(cv['other_id'] as String?),
                   uid: cv['is_group'] == true ? null : cv['other_id'] as String?,
                   gid: cv['is_group'] == true ? cv['id'].toString() : null,
+                  profile: false,
                   group: cv['is_group'] == true,
                   radius: 18),
               title: m.Text(cv['is_group'] == true ? ((cv['name'] as String?) ?? '') : nameOf(cv['other_id'] as String?)),
@@ -195,12 +196,23 @@ class _UserProfilePageState extends State<UserProfilePage> {
   bool _loading = true;
   String? _err;
   bool _sending = false;
+  bool _connected = false;
   String? _reqState; // sent / pending / incoming
 
   @override
   void initState() {
     super.initState();
     _load();
+    _checkConn();
+  }
+
+  Future<void> _checkConn() async {
+    if (widget.uid == myId) return;
+    try {
+      final convs = await supabase.rpc('my_conversations') as List;
+      final c = convs.any((c) => c['is_group'] != true && c['other_id'] == widget.uid);
+      if (mounted) setState(() => _connected = c);
+    } catch (_) {}
   }
 
   Future<void> _load() async {
@@ -301,11 +313,17 @@ class _UserProfilePageState extends State<UserProfilePage> {
             const SizedBox(height: 14),
             Center(
               child: FilledButton.icon(
-                onPressed: (_sending || _reqState == 'sent' || _reqState == 'pending') ? null : _message,
-                icon: Icon(_reqState == 'sent' || _reqState == 'pending' ? Icons.hourglass_top : Icons.mark_chat_unread_outlined),
-                label: m.Text(_reqState == 'sent' || _reqState == 'pending'
-                    ? t('রিকোয়েস্ট পাঠানো হয়েছে', 'Request sent')
-                    : t('মেসেজ রিকোয়েস্ট', 'Message request')),
+                onPressed: (_sending || (!_connected && (_reqState == 'sent' || _reqState == 'pending'))) ? null : _message,
+                icon: Icon(_connected
+                    ? Icons.check_circle
+                    : (_reqState == 'sent' || _reqState == 'pending')
+                        ? Icons.hourglass_top
+                        : Icons.mark_chat_unread_outlined),
+                label: m.Text(_connected
+                    ? t('কানেক্টেড', 'Connected')
+                    : (_reqState == 'sent' || _reqState == 'pending')
+                        ? t('রিকোয়েস্ট পাঠানো হয়েছে', 'Request sent')
+                        : t('মেসেজ রিকোয়েস্ট', 'Message request')),
               ),
             ),
           ],
