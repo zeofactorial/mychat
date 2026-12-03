@@ -11,6 +11,7 @@ import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 import 'package:record/record.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'call_service.dart';
 import 'chat_themes.dart';
 import 'group_profile.dart';
 import 'user_profile_page.dart';
@@ -482,6 +483,18 @@ class _ChatPageState extends State<ChatPage> {
     }
   }
 
+  void _call(bool video) {
+    if (widget.isGroup || widget.otherId == null) {
+      _snack(t('গ্রুপে কল এখনো নেই', 'Group calls are not available yet'));
+      return;
+    }
+    CallService.I.startCall(
+        peerId: widget.otherId!,
+        peerName: widget.title,
+        video: video,
+        convId: widget.conversationId.toString());
+  }
+
   void _openProfile() {
     if (widget.isGroup) {
       Navigator.push(
@@ -722,10 +735,10 @@ class _ChatPageState extends State<ChatPage> {
             actions: [
               IconButton(
                   icon: const Icon(Icons.call_outlined),
-                  onPressed: () => _snack(t('কল সুবিধা শিগগিরই আসছে', 'Calls are coming soon'))),
+                  onPressed: () => _call(false)),
               IconButton(
                   icon: const Icon(Icons.videocam_outlined),
-                  onPressed: () => _snack(t('ভিডিও কল শিগগিরই আসছে', 'Video calls are coming soon'))),
+                  onPressed: () => _call(true)),
               PopupMenuButton<String>(
                 onSelected: (v) {
                   if (v == 'wallpaper') {

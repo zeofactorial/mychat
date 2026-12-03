@@ -1,0 +1,532 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart' hide Text;
+import 'package:flutter/material.dart' as m show Text;
+import 'package:flutter/services.dart';
+import 'package:flutter_webrtc/flutter_webrtc.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+
+import 'i18n.dart';
+import 'main.dart';
+import 'popup_banner.dart' show navKey;
+import 'widgets.dart';
+
+/// ICE সার্ভার। STUN ফ্রি। কিছু নেটওয়ার্কে কল কানেক্ট না হলে নিচে নিজের TURN বসাও
+/// (Metered.ca / Cloudflare এ ফ্রি অ্যাকাউন্ট খুলে পাওয়া যায়)।
+const List<Map<String, dynamic>> kIceServers = [
+  {'urls': 'stun:stun.l.google.com:19302'},
+  {'urls': 'stun:stun1.l.google.com:19302'},
+  // {'urls': 'turn:YOUR_TURN_HOST:80', 'username': 'YOUR_USER', 'credential': 'YOUR_PASS'},
+  // {'urls': 'turns:YOUR_TURN_HOST:443?transport=tcp', 'username': 'YOUR_USER', 'credential': 'YOUR_PASS'},
+];
+
+String _fmt(int s) => '${(s ~/ 60).toString().padLeft(2, '0')}:${(s % 60).toString().padLeft(2, '0')}';
+
+class CallService {
+  CallService._();
+  static final CallService I = CallService._();
+
+  RealtimeChannel? _my;
+  final Map<String, RealtimeChannel> _out = {};
+  final Map<String, Future<void>> _ready = {};
+  CallSession? current;
+
+  /// লগইনের পর একবার চালাও: নিজের কল-চ্যানেলে ইনকামিং সিগন্যাল শোনে
+  void start() {
+    if (_my != null) return;
+    _my = supabase
+        .channel('call-$myId')
+        .onBroadcast(event: 'sig', callback: (p) => _onSignal(p))
+        .subscribe();
+  }
+
+  void stop() {
+    if (_my != null) supabase.removeChannel(_my!);
+    _my = null;
+    for (final c in _out.values) {
+      supabase.removeChannel(c);
+    }
+    _out.clear();
+    _ready.clear();
+  }
+
+  Future<void> send(String to, Map<String, dynamic> data) async {
+    try {
+      final ch = _out.putIfAbsent(to, () {
+        final c = supabase.channel('call-$to');
+        final done = Completer<void>();
+        _ready[to] = done.future;
+        c.subscribe((status, err) {
+          if (status == RealtimeSubscribeStatus.subscribed && !done.isCompleted) done.complete();
+        });
+        return c;
+      });
+      await _ready[to]?.timeout(const Duration(seconds: 8), onTimeout: () {});
+      await ch.sendBroadcastMessage(event: 'sig', payload: {...data, 'from': myId});
+    } catch (_) {}
+  }
+
+  void _onSignal(Map<String, dynamic> p) {
+    final d = (p['payload'] is Map) ? Map<String, dynamic>.from(p['payload'] as Map) : p;
+    final type = d['type'];
+    final id = d['callId'];
+    if (id == null) return;
+    if (type == 'invite') {
+      if (current?.callId == id) return;
+      if (current != null) {
+        send(d['from'] as String, {'type': 'busy', 'callId': id});
+        return;
+      }
+      final s = CallSession(
+        callId: id as String,
+        peerId: d['from'] as String,
+        peerName: (d['name'] as String?) ?? nameOf(d['from'] as String?),
+        video: d['video'] == true,
+        isCaller: false,
+      )..offer = {'sdp': d['sdp'], 'sdpType': d['sdpType']};
+      current = s;
+      s.startRing();
+      navKey.currentState?.push(MaterialPageRoute(fullscreenDialog: true, builder: (_) => CallPage(session: s)));
+      return;
+    }
+    final s = current;
+    if (s == null || s.callId != id) return;
+    s.handle(d);
+  }
+
+  Future<void> startCall({required String peerId, required String peerName, required bool video, String? convId}) async {
+    if (current != null) return;
+    final s = CallSession(
+        callId: '${DateTime.now().microsecondsSinceEpoch}',
+        peerId: peerId,
+        peerName: peerName,
+        video: video,
+        isCaller: true,
+        convId: convId);
+    current = s;
+    navKey.currentState?.push(MaterialPageRoute(fullscreenDialog: true, builder: (_) => CallPage(session: s)));
+    s.startOutgoing();
+  }
+
+  void _clear(CallSession s) {
+    if (current == s) current = null;
+  }
+}
+
+class CallSession {
+  final String callId, peerId, peerName;
+  final bool video, isCaller;
+  final String? convId;
+  Map<String, dynamic>? offer;
+
+  late final ValueNotifier<String> state = ValueNotifier(isCaller ? 'calling' : 'incoming');
+  final remote = ValueNotifier<MediaStream?>(null);
+  final local = ValueNotifier<MediaStream?>(null);
+  final muted = ValueNotifier<bool>(false);
+  final camOff = ValueNotifier<bool>(false);
+  final speaker = ValueNotifier<bool>(false);
+  final seconds = ValueNotifier<int>(0);
+
+  RTCPeerConnection? _pc;
+  bool _remoteSet = false, _inviteSent = false, _closed = false;
+  DateTime? _connectedAt;
+  final List<RTCIceCandidate> _pendingIce = [];
+  final List<Map<String, dynamic>> _outIce = [];
+  Timer? _tick, _ring, _timeout;
+
+  CallSession(
+      {required this.callId,
+      required this.peerId,
+      required this.peerName,
+      required this.video,
+      required this.isCaller,
+      this.convId});
+
+  Future<void> _send(Map<String, dynamic> d) => CallService.I.send(peerId, {...d, 'callId': callId});
+
+  // ---------- রিং ----------
+  void startRing() {
+    _ring?.cancel();
+    void once() {
+      SystemSound.play(SystemSoundType.alert);
+      HapticFeedback.vibrate();
+    }
+
+    once();
+    _ring = Timer.periodic(const Duration(milliseconds: 1800), (_) => once());
+    _timeout = Timer(const Duration(seconds: 40), () {
+      if (state.value == 'incoming') end();
+    });
+  }
+
+  void _stopRing() {
+    _ring?.cancel();
+    _timeout?.cancel();
+  }
+
+  // ---------- মিডিয়া + PeerConnection ----------
+  Future<void> _media() async {
+    final s = await navigator.mediaDevices.getUserMedia({
+      'audio': true,
+      'video': video
+          ? {
+              'facingMode': 'user',
+              'width': {'ideal': 640},
+              'height': {'ideal': 480},
+              'frameRate': {'ideal': 24}
+            }
+          : false,
+    });
+    local.value = s;
+    speaker.value = video;
+    try {
+      await Helper.setSpeakerphoneOn(video);
+    } catch (_) {}
+  }
+
+  Future<void> _makePc() async {
+    final pc = await createPeerConnection({'iceServers': kIceServers, 'sdpSemantics': 'unified-plan'});
+    _pc = pc;
+    for (final t in local.value!.getTracks()) {
+      await pc.addTrack(t, local.value!);
+    }
+    pc.onIceCandidate = (c) {
+      if (c.candidate == null) return;
+      final msg = {'type': 'ice', 'cand': c.candidate, 'mid': c.sdpMid, 'idx': c.sdpMLineIndex};
+      if (isCaller && !_inviteSent) {
+        _outIce.add(msg);
+      } else {
+        _send(msg);
+      }
+    };
+    pc.onTrack = (e) {
+      if (e.streams.isNotEmpty) remote.value = e.streams[0];
+    };
+    pc.onConnectionState = (s) {
+      if (s == RTCPeerConnectionState.RTCPeerConnectionStateConnected) {
+        _onConnected();
+      } else if (s == RTCPeerConnectionState.RTCPeerConnectionStateFailed) {
+        end();
+      }
+    };
+  }
+
+  Future<void> startOutgoing() async {
+    try {
+      await _media();
+      await _makePc();
+      final o = await _pc!.createOffer({'offerToReceiveAudio': 1, 'offerToReceiveVideo': video ? 1 : 0});
+      await _pc!.setLocalDescription(o);
+      await _send({'type': 'invite', 'name': myName, 'video': video, 'sdp': o.sdp, 'sdpType': o.type});
+      _inviteSent = true;
+      for (final c in _outIce) {
+        _send(c);
+      }
+      _outIce.clear();
+      _timeout = Timer(const Duration(seconds: 40), () {
+        if (state.value == 'calling') end();
+      });
+    } catch (_) {
+      end();
+    }
+  }
+
+  Future<void> accept() async {
+    if (state.value != 'incoming') return;
+    _stopRing();
+    state.value = 'connecting';
+    try {
+      await _media();
+      await _makePc();
+      await _pc!.setRemoteDescription(RTCSessionDescription(offer!['sdp'] as String?, offer!['sdpType'] as String?));
+      _remoteSet = true;
+      for (final c in _pendingIce) {
+        await _pc!.addCandidate(c);
+      }
+      _pendingIce.clear();
+      final a = await _pc!.createAnswer();
+      await _pc!.setLocalDescription(a);
+      await _send({'type': 'answer', 'sdp': a.sdp, 'sdpType': a.type});
+    } catch (_) {
+      end();
+    }
+  }
+
+  Future<void> handle(Map<String, dynamic> d) async {
+    final type = d['type'];
+    try {
+      if (type == 'answer') {
+        if (_pc == null || _remoteSet) return;
+        await _pc!.setRemoteDescription(RTCSessionDescription(d['sdp'] as String?, d['sdpType'] as String?));
+        _remoteSet = true;
+        for (final c in _pendingIce) {
+          await _pc!.addCandidate(c);
+        }
+        _pendingIce.clear();
+        _timeout?.cancel();
+        if (state.value == 'calling') state.value = 'connecting';
+      } else if (type == 'ice') {
+        final c = RTCIceCandidate(d['cand'] as String?, d['mid'] as String?, d['idx'] as int?);
+        if (_remoteSet && _pc != null) {
+          await _pc!.addCandidate(c);
+        } else {
+          _pendingIce.add(c);
+        }
+      } else if (type == 'end' || type == 'cancel' || type == 'reject' || type == 'busy') {
+        await _finish(type == 'busy' ? 'busy' : (type == 'reject' ? 'declined' : 'ended'));
+      }
+    } catch (_) {}
+  }
+
+  void _onConnected() {
+    if (state.value == 'connected') return;
+    state.value = 'connected';
+    _connectedAt = DateTime.now();
+    _stopRing();
+    _tick = Timer.periodic(const Duration(seconds: 1), (_) => seconds.value++);
+  }
+
+  // ---------- কন্ট্রোল ----------
+  void toggleMute() {
+    muted.value = !muted.value;
+    for (final t in local.value?.getAudioTracks() ?? <MediaStreamTrack>[]) {
+      t.enabled = !muted.value;
+    }
+  }
+
+  void toggleCam() {
+    camOff.value = !camOff.value;
+    for (final t in local.value?.getVideoTracks() ?? <MediaStreamTrack>[]) {
+      t.enabled = !camOff.value;
+    }
+  }
+
+  Future<void> toggleSpeaker() async {
+    speaker.value = !speaker.value;
+    try {
+      await Helper.setSpeakerphoneOn(speaker.value);
+    } catch (_) {}
+  }
+
+  Future<void> switchCamera() async {
+    final tr = local.value?.getVideoTracks();
+    if (tr != null && tr.isNotEmpty) await Helper.switchCamera(tr.first);
+  }
+
+  // ---------- শেষ করা ----------
+  /// আমি কাটলে
+  Future<void> end() async {
+    if (_closed) return;
+    final was = _connectedAt != null;
+    _send({'type': was ? 'end' : (isCaller ? 'cancel' : 'reject')});
+    await _finish(was ? 'ended' : (isCaller ? 'cancelled' : 'declined'));
+  }
+
+  Future<void> _finish(String finalState) async {
+    if (_closed) return;
+    _closed = true;
+    final was = _connectedAt != null;
+    final dur = seconds.value;
+    _tick?.cancel();
+    _stopRing();
+    try {
+      for (final t in local.value?.getTracks() ?? <MediaStreamTrack>[]) {
+        await t.stop();
+      }
+      await local.value?.dispose();
+      await _pc?.close();
+    } catch (_) {}
+    try {
+      await Helper.setSpeakerphoneOn(false);
+    } catch (_) {}
+    state.value = finalState;
+    CallService.I._clear(this);
+    if (isCaller && convId != null) {
+      final kind = video ? t('ভিডিও', 'video') : t('ভয়েস', 'voice');
+      final text = was
+          ? '${video ? '🎥' : '📞'} ${video ? 'Video' : 'Voice'} call · ${_fmt(dur)}'
+          : '${video ? '🎥' : '📞'} ${t('মিসড $kind কল', 'Missed $kind call')}';
+      try {
+        await supabase.from('messages').insert(
+            {'conversation_id': convId, 'user_id': myId, 'username': myName, 'content': text});
+      } catch (_) {}
+    }
+  }
+}
+
+// ======================= কল স্ক্রিন =======================
+class CallPage extends StatefulWidget {
+  final CallSession session;
+  const CallPage({super.key, required this.session});
+  @override
+  State<CallPage> createState() => _CallPageState();
+}
+
+class _CallPageState extends State<CallPage> {
+  final _lr = RTCVideoRenderer();
+  final _rr = RTCVideoRenderer();
+  CallSession get s => widget.session;
+
+  @override
+  void initState() {
+    super.initState();
+    _init();
+    s.local.addListener(_bind);
+    s.remote.addListener(_bind);
+    s.state.addListener(_onState);
+  }
+
+  Future<void> _init() async {
+    await _lr.initialize();
+    await _rr.initialize();
+    _bind();
+  }
+
+  void _bind() {
+    _lr.srcObject = s.local.value;
+    _rr.srcObject = s.remote.value;
+    if (mounted) setState(() {});
+  }
+
+  void _onState() {
+    const done = ['ended', 'cancelled', 'declined', 'busy'];
+    if (done.contains(s.state.value)) {
+      Future.delayed(const Duration(milliseconds: 1200), () {
+        if (mounted && Navigator.canPop(context)) Navigator.pop(context);
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    s.local.removeListener(_bind);
+    s.remote.removeListener(_bind);
+    s.state.removeListener(_onState);
+    _lr.srcObject = null;
+    _rr.srcObject = null;
+    _lr.dispose();
+    _rr.dispose();
+    super.dispose();
+  }
+
+  String _status() {
+    switch (s.state.value) {
+      case 'calling':
+        return t('কল হচ্ছে...', 'Calling...');
+      case 'incoming':
+        return s.video ? t('ইনকামিং ভিডিও কল', 'Incoming video call') : t('ইনকামিং ভয়েস কল', 'Incoming voice call');
+      case 'connecting':
+        return t('কানেক্ট হচ্ছে...', 'Connecting...');
+      case 'connected':
+        return _fmt(s.seconds.value);
+      case 'busy':
+        return t('ব্যস্ত আছে', 'Busy');
+      case 'declined':
+        return t('কল কাটা হয়েছে', 'Call declined');
+      default:
+        return t('কল শেষ', 'Call ended');
+    }
+  }
+
+  Widget _btn(IconData icon, VoidCallback onTap, {Color? bg, bool on = false}) => Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 10),
+        child: InkResponse(
+          onTap: onTap,
+          child: CircleAvatar(
+            radius: 30,
+            backgroundColor: bg ?? (on ? Colors.white : Colors.white24),
+            child: Icon(icon, color: bg != null ? Colors.white : (on ? Colors.black : Colors.white), size: 28),
+          ),
+        ),
+      );
+
+  @override
+  Widget build(BuildContext context) {
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) s.end();
+      },
+      child: Scaffold(
+        backgroundColor: const Color(0xFF0B141A),
+        body: AnimatedBuilder(
+          animation: Listenable.merge([s.state, s.remote, s.local, s.muted, s.camOff, s.speaker, s.seconds]),
+          builder: (context, _) {
+            final showRemote = s.video && s.remote.value != null && s.state.value == 'connected';
+            final incoming = s.state.value == 'incoming';
+            return Stack(children: [
+              if (showRemote)
+                Positioned.fill(
+                    child: RTCVideoView(_rr, objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitCover)),
+              if (!showRemote)
+                Center(
+                  child: Column(mainAxisSize: MainAxisSize.min, children: [
+                    Avatar(s.peerName, uid: s.peerId, radius: 64, profile: false),
+                    const SizedBox(height: 18),
+                    m.Text(s.peerName,
+                        style: const TextStyle(color: Colors.white, fontSize: 26, fontWeight: FontWeight.w700)),
+                    const SizedBox(height: 8),
+                    m.Text(_status(), style: const TextStyle(color: Colors.white70, fontSize: 16)),
+                  ]),
+                ),
+              if (showRemote)
+                SafeArea(
+                  child: Align(
+                    alignment: Alignment.topCenter,
+                    child: Padding(
+                      padding: const EdgeInsets.only(top: 12),
+                      child: Column(mainAxisSize: MainAxisSize.min, children: [
+                        m.Text(s.peerName,
+                            style: const TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.w700)),
+                        m.Text(_status(), style: const TextStyle(color: Colors.white70)),
+                      ]),
+                    ),
+                  ),
+                ),
+              if (s.video && s.local.value != null && !s.camOff.value && !incoming)
+                SafeArea(
+                  child: Align(
+                    alignment: Alignment.topRight,
+                    child: Container(
+                      margin: const EdgeInsets.all(12),
+                      width: 100,
+                      height: 140,
+                      clipBehavior: Clip.antiAlias,
+                      decoration: BoxDecoration(borderRadius: BorderRadius.circular(14), color: Colors.black),
+                      child: RTCVideoView(_lr,
+                          mirror: true, objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitCover),
+                    ),
+                  ),
+                ),
+              SafeArea(
+                child: Align(
+                  alignment: Alignment.bottomCenter,
+                  child: Padding(
+                    padding: const EdgeInsets.only(bottom: 28),
+                    child: incoming
+                        ? Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+                            _btn(Icons.call_end, s.end, bg: Colors.red),
+                            const SizedBox(width: 50),
+                            _btn(s.video ? Icons.videocam : Icons.call, s.accept, bg: Colors.green),
+                          ])
+                        : Wrap(alignment: WrapAlignment.center, runSpacing: 14, children: [
+                            _btn(s.muted.value ? Icons.mic_off : Icons.mic, s.toggleMute, on: s.muted.value),
+                            _btn(s.speaker.value ? Icons.volume_up : Icons.volume_down, s.toggleSpeaker,
+                                on: s.speaker.value),
+                            if (s.video) ...[
+                              _btn(s.camOff.value ? Icons.videocam_off : Icons.videocam, s.toggleCam,
+                                  on: s.camOff.value),
+                              _btn(Icons.cameraswitch, s.switchCamera),
+                            ],
+                            _btn(Icons.call_end, s.end, bg: Colors.red),
+                          ]),
+                  ),
+                ),
+              ),
+            ]);
+          },
+        ),
+      ),
+    );
+  }
+}

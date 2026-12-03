@@ -10,6 +10,7 @@ import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 
 import 'bg_service.dart';
+import 'call_service.dart';
 import 'chat_page.dart';
 import 'backup.dart';
 import 'config.dart';
@@ -553,6 +554,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     _joinPresence();
     _watchMessages();
     _watchRequests();
+    CallService.I.start();
     await _loadConvs();
     _touchSeen();
     startBgIfEnabled();
@@ -762,6 +764,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _tokenSub?.cancel();
+    CallService.I.stop();
     if (_presence != null) supabase.removeChannel(_presence!);
     if (_msgCh != null) supabase.removeChannel(_msgCh!);
     if (_reqCh != null) supabase.removeChannel(_reqCh!);
