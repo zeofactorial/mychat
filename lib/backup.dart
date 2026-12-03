@@ -72,7 +72,7 @@ class Backup {
     final me = _sb.auth.currentUser!.id;
     return {
       'saved_at': d['saved_at'],
-      'messages': [for (final m in (d['messages'] as List? ?? const [])) if ((m as Map)['user_id'] == me] .length,
+      'messages': (d['messages'] as List? ?? const []).where((m) => (m as Map)['user_id'] == me).length,
       'posts': len('statuses'),
       'chats': len('conversations'),
     };
