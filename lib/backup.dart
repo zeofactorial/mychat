@@ -94,14 +94,107 @@ class Backup {
     return out;
   }
 
+  static Future<T> _safe<T>(Future<T> Function() f, T d) async {
+    try {
+      return await f();
+    } catch (_) {
+      return d;
+    }
+  }
+
+  static Future<List<Map<String, dynamic>>> _pageAll(dynamic Function(int from, int to) q, {int max = 50000}) async {
+    final out = <Map<String, dynamic>>[];
+    for (var from = 0; from < max; from += 1000) {
+      final rows = await q(from, from + 999) as List;
+      out.addAll(rows.map((e) => Map<String, dynamic>.from(e as Map)));
+      if (rows.length < 1000) break;
+    }
+    return out;
+  }
+
+  static Future<List<Map<String, dynamic>>> _byIds(String table, String col, List<String> ids, {String? neqUser}) async {
+    final out = <Map<String, dynamic>>[];
+    for (var i = 0; i < ids.length; i += 100) {
+      final c = ids.sublist(i, i + 100 > ids.length ? ids.length : i + 100);
+      out.addAll(await _pageAll((a, b) {
+        var q = _sb.from(table).select().inFilter(col, c);
+        if (neqUser != null) q = q.neq('user_id', neqUser);
+        return q.range(a, b);
+      }));
+    }
+    return out;
+  }
+
+  static Future<int> _upsertAll(String table, List<Map<String, dynamic>> rows, String conflict) async {
+    var ok = 0;
+    for (var i = 0; i < rows.length; i += 100) {
+      final part = rows.sublist(i, i + 100 > rows.length ? rows.length : i + 100);
+      try {
+        await _sb.from(table).upsert(part, onConflict: conflict, ignoreDuplicates: true);
+        ok += part.length;
+      } catch (_) {
+        for (final r in part) {
+          try {
+            await _sb.from(table).upsert(r, onConflict: conflict, ignoreDuplicates: true);
+            ok++;
+          } catch (_) {}
+        }
+      }
+    }
+    return ok;
+  }
+
   static Future<int> backupNow() async {
     final h = await _headers();
     final u = _sb.auth.currentUser!;
     final p = await SharedPreferences.getInstance();
     final prof = await _sb.from('profiles').select().eq('id', u.id).maybeSingle();
     final msgs = await _myMessages(u.id);
+    // ---- বাকি সব ডেটা (কোনোটা ফেল করলে বাকিগুলো থামবে না) ----
+    final convs = await _safe(
+        () async => List<Map<String, dynamic>>.from(((await _sb.rpc('my_conversations')) as List)
+            .map((e) => Map<String, dynamic>.from(e as Map))),
+        <Map<String, dynamic>>[]);
+    final cids = [for (final c in convs) c['id'].toString()];
+    final themes = <String, dynamic>{};
+    for (final c in cids) {
+      try {
+        themes[c] = await _sb.rpc('get_chat_theme', params: {'cid': c});
+      } catch (_) {}
+    }
+    final others = cids.isEmpty
+        ? <Map<String, dynamic>>[]
+        : await _safe(() => _byIds('messages', 'conversation_id', cids, neqUser: u.id), <Map<String, dynamic>>[]);
+    final gm = await _safe(
+        () async => ((await _sb.rpc('get_group_meta')) as List).map((e) => Map<String, dynamic>.from(e as Map)).toList(),
+        <Map<String, dynamic>>[]);
+    final sts = await _safe(() => _pageAll((a, b) => _sb.from('statuses').select().eq('user_id', u.id).range(a, b)),
+        <Map<String, dynamic>>[]);
+    final stIds = [for (final x in sts) x['id'].toString()];
+    final cms = await _safe(() async {
+      final x = await _byIds('status_comments', 'status_id', stIds);
+      final y = await _pageAll((a, b) => _sb.from('status_comments').select().eq('user_id', u.id).range(a, b));
+      final seen = <String>{};
+      return [...x, ...y].where((r) => seen.add(r['id'].toString())).toList();
+    }, <Map<String, dynamic>>[]);
+    final rxs = await _safe(() async {
+      final x = await _byIds('status_reactions', 'status_id', stIds);
+      final y = await _pageAll((a, b) => _sb.from('status_reactions').select().eq('user_id', u.id).range(a, b));
+      final seen = <String>{};
+      return [...x, ...y].where((r) => seen.add('${r['status_id']}|${r['user_id']}')).toList();
+    }, <Map<String, dynamic>>[]);
+    final reqs = await _safe(() => _pageAll((a, b) => _sb.from('chat_requests').select().range(a, b)),
+        <Map<String, dynamic>>[]);
     final data = jsonEncode({
-      'version': 3,
+      'version': 4,
+      'conversations': convs,
+      'chat_themes': themes,
+      'group_meta': gm,
+      'others_messages': others,
+      'statuses': sts,
+      'status_comments': cms,
+      'status_reactions': rxs,
+      'chat_requests': reqs,
       'saved_at': DateTime.now().toUtc().toIso8601String(),
       'email': u.email,
       'settings': {
@@ -116,6 +209,8 @@ class Backup {
               'avatar_url': prof['avatar_url'],
               'shape': prof['shape'],
               'sound': prof['sound'],
+              'locked': prof['locked'],
+              'avatar_public': prof['avatar_public'],
             },
       'messages': msgs,
     });
@@ -144,6 +239,13 @@ class Backup {
         if (prof[k] != null) upd[k] = prof[k];
       }
       if (upd.isNotEmpty) await _sb.from('profiles').update(upd).eq('id', u.id);
+      for (final k in ['locked', 'avatar_public']) {
+        if (prof[k] != null) {
+          try {
+            await _sb.from('profiles').update({k: prof[k]}).eq('id', u.id);
+          } catch (_) {}
+        }
+      }
     }
 
     final have = <String>{};
@@ -175,7 +277,33 @@ class Backup {
         }
       }
     }
-    return t('সেটিংস, প্রোফাইল আর $ok টা মেসেজ ফেরত এসেছে', 'Restored settings, profile and $ok messages');
+    // ---- পোস্ট/স্ট্যাটাস, কমেন্ট, রিঅ্যাকশন (নিজেরগুলো) ----
+    List<Map<String, dynamic>> mineOf(String k) => [
+          for (final r in (d[k] as List? ?? const []))
+            if ((r as Map)['user_id'] == u.id) Map<String, dynamic>.from(r)
+        ];
+    final posts = await _upsertAll('statuses', mineOf('statuses'), 'id');
+    await _upsertAll('status_comments', mineOf('status_comments'), 'id');
+    await _upsertAll('status_reactions', mineOf('status_reactions'), 'status_id,user_id');
+    // ---- চ্যাট থিম ও গ্রুপের ছবি/আকৃতি (যে চ্যাট এখনো আছে সেগুলোর) ----
+    final th = d['chat_themes'];
+    if (th is Map) {
+      for (final e in th.entries) {
+        if (e.value is int) {
+          try {
+            await _sb.rpc('set_chat_theme', params: {'cid': e.key, 'wp': e.value});
+          } catch (_) {}
+        }
+      }
+    }
+    for (final g in (d['group_meta'] as List? ?? const [])) {
+      final gm = g as Map;
+      try {
+        await _sb.rpc('set_group_meta', params: {'cid': gm['id'].toString(), 'av': gm['avatar_url'], 'sh': gm['shape']});
+      } catch (_) {}
+    }
+    return t('সেটিংস, প্রোফাইল, $ok টা মেসেজ আর $posts টা পোস্ট ফেরত এসেছে',
+        'Restored settings, profile, $ok messages and $posts posts');
   }
 
   /// অ্যাপ চালুর সময়: অটো-ব্যাকআপ চালু থাকলে দিনে একবার নিঃশব্দে ব্যাকআপ নেয়।
