@@ -6,19 +6,24 @@ import 'package:flutter/services.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import 'config.dart';
 import 'i18n.dart';
 import 'main.dart';
 import 'popup_banner.dart' show navKey;
 import 'widgets.dart';
 
-/// ICE সার্ভার। STUN ফ্রি। কিছু নেটওয়ার্কে কল কানেক্ট না হলে নিচে নিজের TURN বসাও
-/// (Metered.ca / Cloudflare এ ফ্রি অ্যাকাউন্ট খুলে পাওয়া যায়)।
-const List<Map<String, dynamic>> kIceServers = [
-  {'urls': 'stun:stun.l.google.com:19302'},
-  {'urls': 'stun:stun1.l.google.com:19302'},
-  // {'urls': 'turn:YOUR_TURN_HOST:80', 'username': 'YOUR_USER', 'credential': 'YOUR_PASS'},
-  // {'urls': 'turns:YOUR_TURN_HOST:443?transport=tcp', 'username': 'YOUR_USER', 'credential': 'YOUR_PASS'},
-];
+/// ICE সার্ভার। শুধু STUN দিয়ে মোবাইল ডেটা/ভিন্ন নেটওয়ার্কে কল কানেক্ট হয় না, তাই TURN লাগে।
+/// TURN এর তথ্য config.dart এ বসাও।
+List<Map<String, dynamic>> get kIceServers => [
+      {'urls': 'stun:stun.l.google.com:19302'},
+      {'urls': 'stun:stun1.l.google.com:19302'},
+      if (turnUsername.isNotEmpty) ...[
+        {'urls': 'turn:$turnHost:80', 'username': turnUsername, 'credential': turnCredential},
+        {'urls': 'turn:$turnHost:80?transport=tcp', 'username': turnUsername, 'credential': turnCredential},
+        {'urls': 'turn:$turnHost:443', 'username': turnUsername, 'credential': turnCredential},
+        {'urls': 'turns:$turnHost:443?transport=tcp', 'username': turnUsername, 'credential': turnCredential},
+      ],
+    ];
 
 Widget m_text(String s) => m.Text(s);
 
@@ -68,7 +73,7 @@ class CallService {
   /// অ্যাপ বন্ধ/অফলাইন থাকলে যে কল এসেছিল (শেষ ৪৫ সেকেন্ড) সেটা এখন রিং করাও
   Future<void> _catchUp() async {
     try {
-      final since = DateTime.now().toUtc().subtract(const Duration(seconds: 45)).toIso8601String();
+      final since = DateTime.now().toUtc().subtract(const Duration(seconds: 60)).toIso8601String();
       final rows = await supabase
           .from('call_signals')
           .select()
@@ -79,8 +84,20 @@ class CallService {
         for (final r in rows)
           if (r['kind'] == 'cancel' || r['kind'] == 'end') r['call_id'] as String
       };
+      final seenInvite = <String>{};
       for (final r in rows) {
-        if (r['kind'] == 'invite' && !ended.contains(r['call_id'])) _onRow(Map<String, dynamic>.from(r));
+        final id = r['call_id'] as String;
+        final kind = r['kind'];
+        final isEnd = kind == 'cancel' || kind == 'end' || kind == 'reject' || kind == 'busy';
+        final m = Map<String, dynamic>.from(r);
+        if (isEnd) {
+          if (current?.callId == id) _onRow(m);
+          continue;
+        }
+        if (ended.contains(id) && current?.callId != id) continue;
+        if (kind == 'invite' && !seenInvite.add(id)) continue;
+        // invite + আগে আসা ICE/answer সবই রিপ্লে (আগে শুধু invite হতো, ICE হারিয়ে যেত)
+        _onRow(m);
       }
     } catch (_) {}
   }
@@ -229,7 +246,7 @@ class CallSession {
   DateTime? _connectedAt;
   final List<RTCIceCandidate> _pendingIce = [];
   final List<Map<String, dynamic>> _outIce = [];
-  Timer? _tick, _ring, _timeout, _resend;
+  Timer? _tick, _ring, _timeout, _resend, _conn;
   String? err;
   Map<String, dynamic>? _inviteMsg;
 
@@ -240,6 +257,25 @@ class CallSession {
       required this.video,
       required this.isCaller,
       this.convId});
+
+  Future<void> _addIce(RTCIceCandidate c) async {
+    try {
+      await _pc?.addCandidate(c);
+    } catch (_) {}
+  }
+
+  void _startConnTimer() {
+    _conn?.cancel();
+    _conn = Timer(const Duration(seconds: 30), _iceFailed);
+  }
+
+  /// কানেক্ট না হলে চিরকাল "Connecting" না দেখিয়ে কারণসহ কল বন্ধ করো
+  void _iceFailed() {
+    if (_closed || _connectedAt != null) return;
+    err = t('কানেক্ট করা যায়নি। নেটওয়ার্ক বদলে দেখো (TURN সার্ভার লাগতে পারে)', 'Could not connect. Try another network (TURN server may be needed)');
+    _send({'type': isCaller ? 'cancel' : 'reject'});
+    _finish('failed');
+  }
 
   Future<String?> _send(Map<String, dynamic> d) => CallService.I.send(peerId, {...d, 'callId': callId});
 
@@ -284,7 +320,7 @@ class CallSession {
   }
 
   Future<void> _makePc() async {
-    final pc = await createPeerConnection({'iceServers': kIceServers, 'sdpSemantics': 'unified-plan'});
+    final pc = await createPeerConnection({'iceServers': kIceServers, 'sdpSemantics': 'unified-plan', 'iceCandidatePoolSize': 2});
     _pc = pc;
     for (final t in local.value!.getTracks()) {
       await pc.addTrack(t, local.value!);
@@ -305,7 +341,16 @@ class CallSession {
       if (s == RTCPeerConnectionState.RTCPeerConnectionStateConnected) {
         _onConnected();
       } else if (s == RTCPeerConnectionState.RTCPeerConnectionStateFailed) {
-        end();
+        _iceFailed();
+      }
+    };
+    // কিছু ডিভাইসে onConnectionState ঠিকমতো আসে না, তাই ICE স্টেটও দেখো
+    pc.onIceConnectionState = (s) {
+      if (s == RTCIceConnectionState.RTCIceConnectionStateConnected ||
+          s == RTCIceConnectionState.RTCIceConnectionStateCompleted) {
+        _onConnected();
+      } else if (s == RTCIceConnectionState.RTCIceConnectionStateFailed) {
+        _iceFailed();
       }
     };
   }
@@ -356,20 +401,23 @@ class CallSession {
     if (state.value != 'incoming') return;
     _stopRing();
     state.value = 'connecting';
+    _startConnTimer();
     try {
       await _media();
       await _makePc();
       await _pc!.setRemoteDescription(RTCSessionDescription(offer!['sdp'] as String?, offer!['sdpType'] as String?));
       _remoteSet = true;
-      for (final c in _pendingIce) {
-        await _pc!.addCandidate(c);
+      for (final c in List<RTCIceCandidate>.from(_pendingIce)) {
+        await _addIce(c);
       }
       _pendingIce.clear();
       final a = await _pc!.createAnswer();
       await _pc!.setLocalDescription(a);
       await _send({'type': 'answer', 'sdp': a.sdp, 'sdpType': a.type});
-    } catch (_) {
-      end();
+    } catch (e) {
+      err = '$e';
+      _send({'type': 'reject'});
+      await _finish('failed');
     }
   }
 
@@ -380,19 +428,22 @@ class CallSession {
         if (_pc == null || _remoteSet) return;
         await _pc!.setRemoteDescription(RTCSessionDescription(d['sdp'] as String?, d['sdpType'] as String?));
         _remoteSet = true;
-        for (final c in _pendingIce) {
-          await _pc!.addCandidate(c);
+        for (final c in List<RTCIceCandidate>.from(_pendingIce)) {
+          await _addIce(c);
         }
         _pendingIce.clear();
         _timeout?.cancel();
         _resend?.cancel();
-        if (state.value == 'calling' || state.value == 'ringing') state.value = 'connecting';
+        if (state.value == 'calling' || state.value == 'ringing') {
+          state.value = 'connecting';
+          _startConnTimer();
+        }
       } else if (type == 'ringing') {
         if (state.value == 'calling') state.value = 'ringing';
       } else if (type == 'ice') {
         final c = RTCIceCandidate(d['cand'] as String?, d['mid'] as String?, d['idx'] as int?);
         if (_remoteSet && _pc != null) {
-          await _pc!.addCandidate(c);
+          await _addIce(c);
         } else {
           _pendingIce.add(c);
         }
@@ -406,6 +457,7 @@ class CallSession {
     if (state.value == 'connected') return;
     state.value = 'connected';
     _connectedAt = DateTime.now();
+    _conn?.cancel();
     _stopRing();
     _tick = Timer.periodic(const Duration(seconds: 1), (_) => seconds.value++);
   }
@@ -459,6 +511,7 @@ class CallSession {
     }
     _tick?.cancel();
     _resend?.cancel();
+    _conn?.cancel();
     _stopRing();
     try {
       for (final t in local.value?.getTracks() ?? <MediaStreamTrack>[]) {
