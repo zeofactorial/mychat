@@ -444,7 +444,8 @@ class _StatusTabState extends State<StatusTab> {
                 itemBuilder: (context, i) {
                   final uid = others[i]['id'] as String;
                   return GestureDetector(
-                    onTap: () => _open(uid),
+                    onTap: () => Navigator.push(context,
+                        MaterialPageRoute(builder: (_) => UserProfilePage(uid: uid))),
                     child: SizedBox(
                       width: 64,
                       child: Column(children: [

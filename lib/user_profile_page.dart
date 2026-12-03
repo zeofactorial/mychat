@@ -3,7 +3,7 @@ import 'package:flutter/material.dart' as m show Text;
 import 'package:flutter/services.dart';
 import 'package:share_plus/share_plus.dart';
 
-import 'chat_page.dart' show ImageViewPage, timeOf;
+import 'chat_page.dart' show ChatPage, ImageViewPage;
 import 'i18n.dart';
 import 'main.dart';
 import 'shapes.dart';
@@ -194,6 +194,8 @@ class _UserProfilePageState extends State<UserProfilePage> {
   List<Map<String, dynamic>> _posts = [];
   bool _loading = true;
   String? _err;
+  bool _sending = false;
+  String? _reqState; // sent / pending / incoming
 
   @override
   void initState() {
@@ -221,6 +223,43 @@ class _UserProfilePageState extends State<UserProfilePage> {
         _err = '$e';
       });
     }
+  }
+
+  Future<void> _message() async {
+    setState(() => _sending = true);
+    try {
+      final convs = await supabase.rpc('my_conversations') as List;
+      String? cid;
+      for (final c in convs) {
+        if (c['is_group'] != true && c['other_id'] == widget.uid) cid = c['id'].toString();
+      }
+      if (cid == null) {
+        final res = await supabase.rpc('send_chat_request', params: {'other': widget.uid});
+        if (res == 'accepted') {
+          cid = (await supabase.rpc('get_or_create_dm', params: {'other': widget.uid})).toString();
+        } else if (res == 'sent' || res == 'pending' || res == 'incoming') {
+          if (mounted) setState(() => _reqState = res as String);
+          _snack(context,
+              res == 'incoming'
+                  ? t('সে তোমাকে রিকোয়েস্ট পাঠিয়েছে, নোটিফিকেশনে গিয়ে গ্রহণ করো।', 'They already sent you a request. Accept it in Notifications.')
+                  : res == 'pending'
+                      ? t('রিকোয়েস্ট আগেই পাঠানো আছে, অপেক্ষা করো।', 'Request already sent, please wait.')
+                      : t('রিকোয়েস্ট পাঠানো হয়েছে। গ্রহণ করলে চ্যাট করতে পারবে।', 'Request sent. You can chat once it is accepted.'));
+        } else {
+          _snack(context, '$res');
+        }
+      }
+      if (cid != null && mounted) {
+        Navigator.push(
+            context,
+            MaterialPageRoute(
+                builder: (_) => ChatPage(
+                    conversationId: cid!, title: nameOf(widget.uid), isGroup: false, otherId: widget.uid)));
+      }
+    } catch (e) {
+      _snack(context, '$e');
+    }
+    if (mounted) setState(() => _sending = false);
   }
 
   @override
@@ -258,6 +297,18 @@ class _UserProfilePageState extends State<UserProfilePage> {
                   style: TextStyle(color: Theme.of(context).hintColor)),
             ),
           ),
+          if (widget.uid != myId) ...[
+            const SizedBox(height: 14),
+            Center(
+              child: FilledButton.icon(
+                onPressed: (_sending || _reqState == 'sent' || _reqState == 'pending') ? null : _message,
+                icon: Icon(_reqState == 'sent' || _reqState == 'pending' ? Icons.hourglass_top : Icons.mark_chat_unread_outlined),
+                label: m.Text(_reqState == 'sent' || _reqState == 'pending'
+                    ? t('রিকোয়েস্ট পাঠানো হয়েছে', 'Request sent')
+                    : t('মেসেজ রিকোয়েস্ট', 'Message request')),
+              ),
+            ),
+          ],
           const Divider(height: 28),
           m.Text(t('পোস্ট / স্ট্যাটাস', 'Posts / Status'),
               style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
