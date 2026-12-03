@@ -1,3 +1,4 @@
+import 'main.dart' show openChatFromData;
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -73,14 +74,14 @@ void showMessagePopup({
       body: body,
       style: _styles[title.hashCode.abs() % _styles.length],
       onClosed: close,
-      onOpen: conversationId == null
+      onOpen: (conversationId == null && otherId == null)
           ? null
-          : () => navKey.currentState?.push(MaterialPageRoute(
-              builder: (_) => ChatPage(
-                  conversationId: conversationId,
-                  title: title,
-                  isGroup: isGroup,
-                  otherId: otherId))),
+          : () => openChatFromData({
+                'conversation_id': conversationId,
+                'is_group': isGroup,
+                'sender_id': otherId,
+                'title': title,
+              }),
     ),
   );
   _entry = e;

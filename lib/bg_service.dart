@@ -57,6 +57,13 @@ Future<void> startBgIfEnabled() async {
   if (await bgOnlinePref()) await setBgOnline(true);
 }
 
+// অ্যাপ সামনে আছে কি না, সার্ভিসকে জানানো (সামনে থাকলে কলের নোটিফিকেশন দেখাবে না)
+void bgSetFg(bool v) {
+  try {
+    FlutterBackgroundService().invoke('fg', {'v': v});
+  } catch (_) {}
+}
+
 Future<void> stopBgOnline() async {
   try {
     FlutterBackgroundService().invoke('stop');
@@ -76,6 +83,54 @@ Future<void> bgOnStart(ServiceInstance service) async {
     service.stopSelf();
     return;
   }
+  var appFg = true;
+  service.on('fg').listen((e) => appFg = e?['v'] == true);
+  // অ্যাপ বন্ধ থাকলেও (সার্ভিস চালু থাকলে) ইনকামিং কলের হেডস-আপ/ফুল-স্ক্রিন নোটিফিকেশন
+  final ln = FlutterLocalNotificationsPlugin();
+  try {
+    await ln.initialize(const InitializationSettings(android: AndroidInitializationSettings('@mipmap/ic_launcher')));
+    await ln
+        .resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>()
+        ?.createNotificationChannel(const AndroidNotificationChannel('incoming_call', 'Incoming calls',
+            importance: Importance.max));
+  } catch (_) {}
+  c
+      .channel('bg-call-$uid')
+      .onPostgresChanges(
+        event: PostgresChangeEvent.insert,
+        schema: 'public',
+        table: 'call_signals',
+        filter: PostgresChangeFilter(type: PostgresChangeFilterType.eq, column: 'to_user', value: uid),
+        callback: (p) async {
+          try {
+            final r = p.newRecord;
+            final kind = r['kind'];
+            if (kind == 'cancel' || kind == 'end') {
+              await ln.cancel(9001);
+              return;
+            }
+            if (kind != 'invite' || appFg) return;
+            final pl = r['payload'];
+            final name = (pl is Map ? pl['name'] : null)?.toString() ?? 'MyChat';
+            final video = pl is Map && pl['video'] == true;
+            await ln.show(
+              9001,
+              name,
+              video ? '🎥 Incoming video call' : '📞 Incoming voice call',
+              const NotificationDetails(
+                android: AndroidNotificationDetails('incoming_call', 'Incoming calls',
+                    importance: Importance.max,
+                    priority: Priority.high,
+                    category: AndroidNotificationCategory.call,
+                    fullScreenIntent: true,
+                    timeoutAfter: 40000,
+                    visibility: NotificationVisibility.public),
+              ),
+            );
+          } catch (_) {}
+        },
+      )
+      .subscribe();
   final ch = c.channel('online-users');
   ch.subscribe((status, error) async {
     if (status == RealtimeSubscribeStatus.subscribed) {

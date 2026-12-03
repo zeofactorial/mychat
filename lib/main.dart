@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/material.dart' hide Text;
 import 'package:flutter/material.dart' as m show Text;
@@ -30,6 +31,7 @@ Future<void> main() async {
   await Supabase.initialize(url: supabaseUrl, anonKey: supabaseKey);
   await loadSettings();
   await loadUiPrefs();
+  await loadLastRead();
   await Backup.init();
   await initFcm();
   await configureBgService();
@@ -63,12 +65,94 @@ const Map<String, (String, String?)> soundOptions = {
   'droplet': ('Droplet', 'android.resource://com.rakib.mychat/raw/droplet'),
 };
 
+// ---------- অপঠিত মেসেজ (বোল্ড) : কোন চ্যাট শেষ কখন খোলা হয়েছে ----------
+final Map<String, int> lastReadMs = {};
+final ValueNotifier<int> unreadTick = ValueNotifier<int>(0);
+
+Future<void> loadLastRead() async {
+  try {
+    final p = await SharedPreferences.getInstance();
+    for (final k in p.getKeys()) {
+      if (k.startsWith('lr_') && k != 'lr_init') lastReadMs[k.substring(3)] = p.getInt(k) ?? 0;
+    }
+  } catch (_) {}
+}
+
+Future<void> markConvSeen(String cid, {bool force = false}) async {
+  final now = DateTime.now().millisecondsSinceEpoch;
+  if (!force && now - (lastReadMs[cid] ?? 0) < 2500) return;
+  lastReadMs[cid] = now;
+  unreadTick.value++;
+  try {
+    final p = await SharedPreferences.getInstance();
+    await p.setInt('lr_$cid', now);
+  } catch (_) {}
+}
+
+// নোটিফিকেশন/পপআপে ট্যাপ করলে সরাসরি ওই মানুষের ইনবক্সে ঢোকে
+Future<void> openChatFromData(Map<String, dynamic> data) async {
+  if (supabase.auth.currentUser == null) return;
+  var cid = data['conversation_id']?.toString();
+  var other = (data['sender_id'] ?? data['user_id'])?.toString();
+  var isGroup = data['is_group']?.toString() == 'true';
+  var title = data['title']?.toString() ?? (other != null ? nameOf(other) : 'MyChat');
+  try {
+    if ((cid == null || cid.isEmpty) && other != null) {
+      cid = (await supabase.rpc('get_or_create_dm', params: {'other': other})).toString();
+    }
+    final convs = await supabase.rpc('my_conversations') as List;
+    for (final c in convs) {
+      if (c['id'].toString() == cid) {
+        title = (c['name'] as String?) ?? title;
+        isGroup = c['is_group'] == true;
+        other = c['other_id'] as String?;
+      }
+    }
+  } catch (_) {}
+  if (cid == null || cid.isEmpty || openConversationId == cid) return;
+  navKey.currentState?.push(MaterialPageRoute(
+      builder: (_) => ChatPage(conversationId: cid!, title: title, isGroup: isGroup, otherId: isGroup ? null : other)));
+}
+
+// অ্যাপ বন্ধ/ব্যাকগ্রাউন্ডে সার্ভার শুধু data পাঠালে (notification ছাড়া) এখানে বড় টেক্সট-বক্সের মতো হেডস-আপ পপআপ দেখায়
+@pragma('vm:entry-point')
+Future<void> fcmBackgroundHandler(RemoteMessage msg) async {
+  if (msg.notification != null) return; // এটা সিস্টেম নিজেই দেখায়
+  final title = msg.data['title']?.toString() ?? 'MyChat';
+  final body = msg.data['body']?.toString() ?? '';
+  final ln = FlutterLocalNotificationsPlugin();
+  await ln.initialize(const InitializationSettings(android: AndroidInitializationSettings('@mipmap/ic_launcher')));
+  final ch = msg.data['channel']?.toString() ?? 'msg_bubble';
+  await ln.show(
+    msg.hashCode,
+    title,
+    body,
+    NotificationDetails(
+      android: AndroidNotificationDetails(ch, ch,
+          importance: Importance.max,
+          priority: Priority.high,
+          category: AndroidNotificationCategory.message,
+          visibility: NotificationVisibility.public,
+          styleInformation: BigTextStyleInformation(body, contentTitle: title)),
+    ),
+    payload: jsonEncode(msg.data),
+  );
+}
+
 Future<void> initFcm() async {
   try {
     await Firebase.initializeApp();
-    await localNotif.initialize(const InitializationSettings(
-      android: AndroidInitializationSettings('@mipmap/ic_launcher'),
-    ));
+    await localNotif.initialize(
+      const InitializationSettings(android: AndroidInitializationSettings('@mipmap/ic_launcher')),
+      onDidReceiveNotificationResponse: (r) {
+        final pl = r.payload;
+        if (pl == null || pl.isEmpty) return;
+        try {
+          openChatFromData(Map<String, dynamic>.from(jsonDecode(pl) as Map));
+        } catch (_) {}
+      },
+    );
+    FirebaseMessaging.onBackgroundMessage(fcmBackgroundHandler);
     final android = localNotif.resolvePlatformSpecificImplementation<
         AndroidFlutterLocalNotificationsPlugin>();
     for (final e in soundOptions.entries) {
@@ -84,21 +168,23 @@ Future<void> initFcm() async {
     // অ্যাপ খোলা থাকলে নোটিফিকেশন নিজে দেখাতে হয়
     FirebaseMessaging.onMessage.listen((msg) {
       final n = msg.notification;
-      if (n == null) return;
+      final nTitle = n?.title ?? msg.data['title']?.toString();
+      final nBody = n?.body ?? msg.data['body']?.toString();
+      if (nTitle == null && nBody == null) return;
       if (openConversationId != null && msg.data['conversation_id'] == openConversationId) return;
       final ch = msg.data['channel'] ?? 'msg_bubble';
       // সুন্দর পপআপ দেখাও, আর সাউন্ডের জন্য সিস্টেম নোটিফিকেশন মুহূর্তের মধ্যে সরে যাবে
       showMessagePopup(
-        title: n.title ?? 'MyChat',
-        body: n.body ?? '',
+        title: nTitle ?? 'MyChat',
+        body: nBody ?? '',
         conversationId: msg.data['conversation_id']?.toString(),
         isGroup: msg.data['is_group']?.toString() == 'true',
         otherId: (msg.data['sender_id'] ?? msg.data['user_id'])?.toString(),
       );
       localNotif.show(
         msg.hashCode,
-        n.title,
-        n.body,
+        nTitle,
+        nBody,
         NotificationDetails(
           android: AndroidNotificationDetails(ch, ch,
               importance: Importance.max, priority: Priority.high, timeoutAfter: 700),
@@ -106,6 +192,22 @@ Future<void> initFcm() async {
       );
     });
     fcmReady = true;
+    FirebaseMessaging.onMessageOpenedApp.listen((rm) => openChatFromData(
+        {...rm.data, if (rm.notification?.title != null) 'title': rm.notification!.title}));
+    Future.delayed(const Duration(milliseconds: 1500), () async {
+      try {
+        final first = await FirebaseMessaging.instance.getInitialMessage();
+        if (first != null) {
+          openChatFromData(
+              {...first.data, if (first.notification?.title != null) 'title': first.notification!.title});
+        }
+        final d = await localNotif.getNotificationAppLaunchDetails();
+        final pl = d?.notificationResponse?.payload;
+        if (d?.didNotificationLaunchApp == true && pl != null && pl.isNotEmpty) {
+          openChatFromData(Map<String, dynamic>.from(jsonDecode(pl) as Map));
+        }
+      } catch (_) {}
+    });
   } catch (e) {
     debugPrint('Firebase চালু হয়নি (নোটিফিকেশন বন্ধ থাকবে): $e');
   }
@@ -566,12 +668,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   bool _loading = true;
   Set<String> _pins = {};
   int _tab = 0;
+  Map<String, int> _unread = {};
   String _q = '';
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    unreadTick.addListener(_loadUnread);
     _loadPins();
     _init();
   }
@@ -708,16 +812,47 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       _presence?.track({'uid': myId});
+      bgSetFg(true);
+      localNotif.cancel(9001);
       CallService.I.refresh();
       _loadConvs();
     } else if (state == AppLifecycleState.paused) {
+      bgSetFg(false);
       _touchSeen();
     }
+  }
+
+  Future<void> _loadUnread([List? convs]) async {
+    try {
+      final p = await SharedPreferences.getInstance();
+      if (convs != null && p.getBool('lr_init') != true) {
+        for (final c in convs) {
+          await markConvSeen(c['id'].toString(), force: true);
+        }
+        await p.setBool('lr_init', true);
+      }
+      final since = DateTime.now().toUtc().subtract(const Duration(days: 14)).toIso8601String();
+      final rows = await supabase
+          .from('messages')
+          .select('conversation_id,created_at')
+          .neq('user_id', myId)
+          .gt('created_at', since)
+          .order('created_at', ascending: false)
+          .limit(1500);
+      final mp = <String, int>{};
+      for (final r in rows as List) {
+        final k = r['conversation_id'].toString();
+        final ms = DateTime.tryParse('${r['created_at']}')?.millisecondsSinceEpoch ?? 0;
+        if (ms > (lastReadMs[k] ?? 0)) mp[k] = (mp[k] ?? 0) + 1;
+      }
+      if (mounted) setState(() => _unread = mp);
+    } catch (_) {}
   }
 
   Future<void> _loadConvs() async {
     try {
       final rows = await supabase.rpc('my_conversations');
+      _loadUnread(rows as List);
       if (!mounted) return;
       setState(() {
         _convs = List<Map<String, dynamic>>.from(
@@ -775,6 +910,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    unreadTick.removeListener(_loadUnread);
     _tokenSub?.cancel();
     CallService.I.stop();
     if (_presence != null) supabase.removeChannel(_presence!);
@@ -845,6 +981,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         : (c['last_content'] as String?) ?? t('নতুন চ্যাট', 'New chat');
     final pinned = _pins.contains(c['id']);
     final hint = Theme.of(context).hintColor;
+    final un = _unread[c['id'].toString()] ?? 0;
     return ValueListenableBuilder<Set<String>>(
       valueListenable: onlineUsers,
       builder: (context, on, _) => InkWell(
@@ -865,14 +1002,29 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 m.Text(name,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600)),
+                    style: TextStyle(fontSize: 17, fontWeight: un > 0 ? FontWeight.w800 : FontWeight.w600)),
                 const SizedBox(height: 2),
-                m.Text(last, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: hint)),
+                m.Text(last,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: un > 0
+                        ? TextStyle(color: Theme.of(context).colorScheme.onSurface, fontWeight: FontWeight.w700)
+                        : TextStyle(color: hint)),
               ]),
             ),
             const SizedBox(width: 8),
             Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
-              m.Text(fmtShort(c['last_at']), style: TextStyle(fontSize: 12, color: hint)),
+              m.Text(fmtShort(c['last_at']),
+                  style: TextStyle(fontSize: 12, color: hint, fontWeight: un > 0 ? FontWeight.w700 : null)),
+              if (un > 0)
+                Container(
+                  margin: const EdgeInsets.only(top: 4),
+                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                  decoration: BoxDecoration(
+                      color: Theme.of(context).colorScheme.primary, borderRadius: BorderRadius.circular(10)),
+                  child: m.Text(un > 99 ? '99+' : '$un',
+                      style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w700)),
+                ),
               if (pinned) Icon(Icons.star, size: 16, color: Theme.of(context).colorScheme.primary),
             ]),
           ]),

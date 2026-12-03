@@ -160,6 +160,53 @@ class CallService {
 
   void _clear(CallSession s) {
     if (current == s) current = null;
+    hideBar();
+  }
+
+  // ব্যাক চাপলে কল কাটে না; ওপরে সবুজ বার থাকে, ট্যাপ করলে কলে ফেরা যায়
+  OverlayEntry? _bar;
+
+  void minimize(CallSession s, BuildContext ctx) {
+    Navigator.of(ctx).pop();
+    final overlay = navKey.currentState?.overlay;
+    if (overlay == null) return;
+    hideBar();
+    final e = OverlayEntry(
+      builder: (_) => Positioned(
+        top: 0,
+        left: 0,
+        right: 0,
+        child: Material(
+          color: const Color(0xFF1B8A5A),
+          child: SafeArea(
+            bottom: false,
+            child: InkWell(
+              onTap: () {
+                hideBar();
+                navKey.currentState
+                    ?.push(MaterialPageRoute(fullscreenDialog: true, builder: (_) => CallPage(session: s)));
+              },
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                child: ValueListenableBuilder<int>(
+                  valueListenable: s.seconds,
+                  builder: (_, sec, __) => m.Text(
+                      '📞 ${s.peerName} · ${sec > 0 ? _fmt(sec) : '...'} — ${t('ট্যাপ করে কলে ফিরো', 'Tap to return to call')}',
+                      style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600)),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    _bar = e;
+    overlay.insert(e);
+  }
+
+  void hideBar() {
+    _bar?.remove();
+    _bar = null;
   }
 }
 
@@ -536,7 +583,9 @@ class _CallPageState extends State<CallPage> {
     return PopScope(
       canPop: false,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) s.end();
+        if (didPop) return;
+        if (s.state.value == 'incoming') return; // রিং হচ্ছে: ব্যাকে কিছু হবে না
+        CallService.I.minimize(s, context);
       },
       child: Scaffold(
         backgroundColor: const Color(0xFF0B141A),

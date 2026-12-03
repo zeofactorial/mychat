@@ -144,6 +144,7 @@ class _ChatPageState extends State<ChatPage> {
   @override
   void dispose() {
     if (openConversationId == widget.conversationId) openConversationId = null;
+    markConvSeen(widget.conversationId.toString(), force: true);
     _wpTimer?.cancel();
     _recTimer?.cancel();
     _rec.dispose();
@@ -158,6 +159,7 @@ class _ChatPageState extends State<ChatPage> {
 
   // পড়া হয়েছে চিহ্ন (রিড রিসিপ্ট চালু থাকলে)
   void _markRead(List<Map<String, dynamic>> msgs) {
+    markConvSeen(widget.conversationId.toString());
     if (!privRead.value) return;
     final unread = msgs.where((x) => x['user_id'] != myId && x['read_at'] == null).length;
     if (unread == 0 || unread == _lastUnreadMarked) return;

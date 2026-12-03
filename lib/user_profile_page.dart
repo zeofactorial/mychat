@@ -1,3 +1,4 @@
+import 'status_tab.dart' show CommentsSheet;
 import 'package:flutter/material.dart' hide Text;
 import 'package:flutter/material.dart' as m show Text;
 import 'package:flutter/services.dart';
@@ -60,7 +61,14 @@ Future<Map<String, dynamic>?> pickConversation(BuildContext context) async {
 }
 
 /// পোস্ট শেয়ার: লিংক কপি, অন্য অ্যাপে শেয়ার, চ্যাটে পাঠানো, নিজের স্ট্যাটাসে
-void sharePostSheet(BuildContext context, Map<String, dynamic> st, {Future<void> Function()? onReshare}) {
+Future<void> recordShare(Map<String, dynamic> st) async {
+  try {
+    await supabase.from('post_shares').insert({'post_id': st['id'], 'user_id': myId});
+  } catch (_) {}
+}
+
+void sharePostSheet(BuildContext context, Map<String, dynamic> st,
+    {Future<void> Function()? onReshare, VoidCallback? onShared}) {
   showModalBottomSheet(
     context: context,
     builder: (c) => SafeArea(
@@ -72,6 +80,7 @@ void sharePostSheet(BuildContext context, Map<String, dynamic> st, {Future<void>
             Navigator.pop(c);
             await Clipboard.setData(ClipboardData(text: postLink(st)));
             _snack(context, t('লিংক কপি হয়েছে', 'Link copied'));
+            recordShare(st).then((_) => onShared?.call());
           },
         ),
         ListTile(
@@ -81,6 +90,7 @@ void sharePostSheet(BuildContext context, Map<String, dynamic> st, {Future<void>
             Navigator.pop(c);
             try {
               await Share.share(postShareText(st));
+              recordShare(st).then((_) => onShared?.call());
             } catch (e) {
               _snack(context, '$e');
             }
@@ -101,6 +111,7 @@ void sharePostSheet(BuildContext context, Map<String, dynamic> st, {Future<void>
                 'content': postShareText(st),
               });
               _snack(context, t('পাঠানো হয়েছে', 'Sent'));
+              recordShare(st).then((_) => onShared?.call());
             } catch (e) {
               _snack(context, t('পাঠানো যায়নি: $e', 'Not sent: $e'));
             }
@@ -113,6 +124,7 @@ void sharePostSheet(BuildContext context, Map<String, dynamic> st, {Future<void>
             onTap: () async {
               Navigator.pop(c);
               await onReshare();
+              recordShare(st).then((_) => onShared?.call());
             },
           ),
         ListTile(
@@ -169,15 +181,8 @@ Widget _postCard(BuildContext context, Map<String, dynamic> st) {
         if (txt.isNotEmpty)
           Padding(padding: const EdgeInsets.only(top: 8), child: m.Text(txt, style: const TextStyle(fontSize: 16))),
         const SizedBox(height: 6),
-        Row(children: [
-          m.Text(fmtFull(st['created_at']), style: TextStyle(fontSize: 12, color: Theme.of(context).hintColor)),
-          const Spacer(),
-          TextButton.icon(
-            onPressed: () => sharePostSheet(context, st),
-            icon: const Icon(Icons.share_outlined, size: 18),
-            label: m.Text(t('শেয়ার', 'Share')),
-          ),
-        ]),
+        m.Text(fmtFull(st['created_at']), style: TextStyle(fontSize: 12, color: Theme.of(context).hintColor)),
+        _PostActions(st: st),
       ]),
     ),
   );
@@ -211,7 +216,23 @@ class _UserProfilePageState extends State<UserProfilePage> {
     try {
       final convs = await supabase.rpc('my_conversations') as List;
       final c = convs.any((c) => c['is_group'] != true && c['other_id'] == widget.uid);
-      if (mounted) setState(() => _connected = c);
+      String? rs;
+      if (!c) {
+        final rq = await supabase
+            .from('chat_requests')
+            .select('from_user,to_user')
+            .eq('status', 'pending')
+            .or('and(from_user.eq.$myId,to_user.eq.${widget.uid}),and(from_user.eq.${widget.uid},to_user.eq.$myId)');
+        for (final r in rq as List) {
+          rs = r['from_user'] == myId ? 'sent' : 'incoming';
+        }
+      }
+      if (mounted) {
+        setState(() {
+          _connected = c;
+          _reqState = rs;
+        });
+      }
     } catch (_) {}
   }
 
@@ -322,7 +343,7 @@ class _UserProfilePageState extends State<UserProfilePage> {
                 label: m.Text(_connected
                     ? t('কানেক্টেড', 'Connected')
                     : (_reqState == 'sent' || _reqState == 'pending')
-                        ? t('রিকোয়েস্ট পাঠানো হয়েছে', 'Request sent')
+                        ? t('রিকোয়েস্ট করা হয়েছে', 'Requested')
                         : t('মেসেজ রিকোয়েস্ট', 'Message request')),
               ),
             ),
@@ -384,5 +405,101 @@ class PostViewPage extends StatelessWidget {
         },
       ),
     );
+  }
+}
+
+
+// ---------------- পোস্টের লাইক / কমেন্ট / শেয়ার (সংখ্যাসহ) ----------------
+class _PostActions extends StatefulWidget {
+  final Map<String, dynamic> st;
+  const _PostActions({required this.st});
+
+  @override
+  State<_PostActions> createState() => _PostActionsState();
+}
+
+class _PostActionsState extends State<_PostActions> {
+  int _likes = 0, _comments = 0, _shares = 0;
+  bool _liked = false;
+
+  String get _id => widget.st['id'] as String;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    try {
+      final r = await supabase.from('status_reactions').select('user_id').eq('status_id', _id);
+      final c = await supabase.from('status_comments').select('id').eq('status_id', _id);
+      var sh = 0;
+      try {
+        final x = await supabase.from('post_shares').select('id').eq('post_id', _id);
+        sh = (x as List).length;
+      } catch (_) {}
+      if (!mounted) return;
+      setState(() {
+        _likes = (r as List).length;
+        _liked = r.any((x) => x['user_id'] == myId);
+        _comments = (c as List).length;
+        _shares = sh;
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _like() async {
+    final was = _liked;
+    setState(() {
+      _liked = !was;
+      _likes += was ? -1 : 1;
+    });
+    try {
+      if (was) {
+        await supabase.from('status_reactions').delete().eq('status_id', _id).eq('user_id', myId);
+      } else {
+        await supabase
+            .from('status_reactions')
+            .upsert({'status_id': _id, 'user_id': myId, 'emoji': '❤️'}, onConflict: 'status_id,user_id');
+      }
+    } catch (_) {
+      _load();
+    }
+  }
+
+  Future<void> _comment() async {
+    await showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (_) => CommentsSheet(statusId: _id, ownerId: widget.st['user_id'] as String),
+    );
+    _load();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final dense = TextButton.styleFrom(visualDensity: VisualDensity.compact);
+    return Row(mainAxisAlignment: MainAxisAlignment.spaceAround, children: [
+      TextButton.icon(
+        style: dense,
+        onPressed: _like,
+        icon: Icon(_liked ? Icons.favorite : Icons.favorite_border, size: 20, color: _liked ? Colors.red : null),
+        label: m.Text('$_likes'),
+      ),
+      TextButton.icon(
+        style: dense,
+        onPressed: _comment,
+        icon: const Icon(Icons.mode_comment_outlined, size: 20),
+        label: m.Text('$_comments'),
+      ),
+      TextButton.icon(
+        style: dense,
+        onPressed: () => sharePostSheet(context, widget.st, onShared: _load),
+        icon: const Icon(Icons.share_outlined, size: 20),
+        label: m.Text('$_shares'),
+      ),
+    ]);
   }
 }

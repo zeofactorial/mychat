@@ -219,7 +219,7 @@ class _StatusTabState extends State<StatusTab> {
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
-      builder: (_) => _CommentsSheet(statusId: st['id'] as String, ownerId: st['user_id'] as String),
+      builder: (_) => CommentsSheet(statusId: st['id'] as String, ownerId: st['user_id'] as String),
     );
     _load();
   }
@@ -824,15 +824,15 @@ class _StatusCardState extends State<_StatusCard> {
 }
 
 // ---------------- কমেন্ট শিট ----------------
-class _CommentsSheet extends StatefulWidget {
+class CommentsSheet extends StatefulWidget {
   final String statusId, ownerId;
-  const _CommentsSheet({required this.statusId, required this.ownerId});
+  const CommentsSheet({required this.statusId, required this.ownerId});
 
   @override
-  State<_CommentsSheet> createState() => _CommentsSheetState();
+  State<CommentsSheet> createState() => CommentsSheetState();
 }
 
-class _CommentsSheetState extends State<_CommentsSheet> {
+class CommentsSheetState extends State<CommentsSheet> {
   final _c = TextEditingController();
   List<Map<String, dynamic>> _rows = [];
   bool _loading = true;
