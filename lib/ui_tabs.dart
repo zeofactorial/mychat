@@ -350,6 +350,26 @@ class PrivacyPage extends StatelessWidget {
         _sectionCard(context, [
           StatefulBuilder(
             builder: (context, set) => SwitchListTile(
+              secondary: const Icon(Icons.lock_outline),
+              title: m.Text(t('আমার প্রোফাইল লক করো', 'Lock my profile')),
+              subtitle: m.Text(t('লক থাকলে কানেক্ট না থাকা কেউ তোমার পোস্ট/স্ট্যাটাস প্রোফাইলে দেখতে পারবে না',
+                  'When locked, people not connected with you cannot see your posts on your profile')),
+              value: profiles[myId]?['locked'] == true,
+              onChanged: (x) async {
+                profiles[myId] = {...?profiles[myId], 'locked': x};
+                set(() {});
+                try {
+                  await supabase.from('profiles').update({'locked': x}).eq('id', myId);
+                } catch (e) {
+                  if (context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: m.Text('$e')));
+                  }
+                }
+              },
+            ),
+          ),
+          StatefulBuilder(
+            builder: (context, set) => SwitchListTile(
               secondary: const Icon(Icons.photo_camera_back_outlined),
               title: m.Text(t('প্রোফাইল ছবি সেভ করতে দাও', 'Allow saving my profile photo')),
               subtitle: m.Text(t('বন্ধ থাকলে অন্যরা ছবি বড় করে দেখতে পারবে, কিন্তু সেভ করতে পারবে না',

@@ -535,7 +535,7 @@ class _StatusViewerState extends State<StatusViewer> {
         backgroundColor: Colors.black,
         foregroundColor: Colors.white,
         title: Row(children: [
-          Avatar(nameOf(widget.uid), uid: widget.uid, radius: 16, profile: false),
+          Avatar(nameOf(widget.uid), uid: widget.uid, radius: 16),
           const SizedBox(width: 10),
           Expanded(
             child: m.Text(mine ? t('আমার স্ট্যাটাস', 'My status') : nameOf(widget.uid),
@@ -597,7 +597,8 @@ class _StatusViewerState extends State<StatusViewer> {
 }
 
 // ---------------- ফিড কার্ড: রিঅ্যাক্ট (বার্স্ট অ্যানিমেশন), কমেন্ট, শেয়ার ----------------
-const _reactionSet = ['🔥', '😍', '😂', '🥹', '🤯', '👏', '🌹'];
+const _reactionSet = ['🧊', '⚡', '👑', '😎', '💀'];
+const _reactionLabel = ['Cold', 'Aura', 'Peak', 'Vibe', 'Dead'];
 
 class _StatusCard extends StatefulWidget {
   final Map<String, dynamic> st;
@@ -707,7 +708,10 @@ class _StatusCardState extends State<_StatusCard> {
                         ? Theme.of(context).colorScheme.primaryContainer
                         : Colors.transparent,
                   ),
-                  child: m.Text(_reactionSet[i], style: const TextStyle(fontSize: 28)),
+                  child: Column(mainAxisSize: MainAxisSize.min, children: [
+                    m.Text(_reactionSet[i], style: const TextStyle(fontSize: 28)),
+                    m.Text(_reactionLabel[i], style: const TextStyle(fontSize: 11)),
+                  ]),
                 ),
               ),
             ),
@@ -762,7 +766,7 @@ class _StatusCardState extends State<_StatusCard> {
           if (img != null && img.isNotEmpty)
             GestureDetector(
               onTap: () => widget.onZoom(img),
-              onDoubleTap: () => _pick('🔥'), // ডাবল ট্যাপে 🔥
+              onDoubleTap: () => _pick('🧊'), // ডাবল ট্যাপে Cold 🧊
               child: ConstrainedBox(
                 constraints: const BoxConstraints(maxHeight: 420),
                 child: Image.network(img,
@@ -797,27 +801,18 @@ class _StatusCardState extends State<_StatusCard> {
             ),
           const Divider(height: 14),
           if (_tray) _trayRow(),
-          Row(children: [
-            Expanded(
-              child: TextButton.icon(
-                onPressed: () => setState(() => _tray = !_tray),
-                icon: m.Text(mine ?? '🤍', style: const TextStyle(fontSize: 18)),
-                label: m.Text(mine == null ? t('রিঅ্যাক্ট', 'React') : t('রিঅ্যাক্ট করেছ', 'Reacted')),
-              ),
+          Row(mainAxisAlignment: MainAxisAlignment.spaceAround, children: [
+            IconButton(
+              onPressed: () => setState(() => _tray = !_tray),
+              icon: m.Text(mine ?? '🤍', style: const TextStyle(fontSize: 22)),
             ),
-            Expanded(
-              child: TextButton.icon(
-                onPressed: widget.onComments,
-                icon: const Icon(Icons.mode_comment_outlined, size: 20),
-                label: m.Text(t('কমেন্ট', 'Comment')),
-              ),
+            IconButton(
+              onPressed: widget.onComments,
+              icon: const Icon(Icons.mode_comment_outlined, size: 22),
             ),
-            Expanded(
-              child: TextButton.icon(
-                onPressed: widget.onShare,
-                icon: const Icon(Icons.share_outlined, size: 20),
-                label: m.Text(t('শেয়ার', 'Share')),
-              ),
+            IconButton(
+              onPressed: widget.onShare,
+              icon: const Icon(Icons.share_outlined, size: 22),
             ),
           ]),
           const SizedBox(height: 4),
@@ -842,6 +837,7 @@ class _CommentsSheetState extends State<_CommentsSheet> {
   List<Map<String, dynamic>> _rows = [];
   bool _loading = true;
   bool _sending = false;
+  Map<String, dynamic>? _replyTo; // যে কমেন্টে রিপ্লাই হচ্ছে
 
   @override
   void initState() {
@@ -878,8 +874,14 @@ class _CommentsSheetState extends State<_CommentsSheet> {
     if (txt.isEmpty || _sending) return;
     setState(() => _sending = true);
     try {
-      await supabase.from('status_comments').insert({'status_id': widget.statusId, 'user_id': myId, 'text': txt});
+      await supabase.from('status_comments').insert({
+        'status_id': widget.statusId,
+        'user_id': myId,
+        'text': txt,
+        if (_replyTo != null) 'parent_id': (_replyTo!['parent_id'] ?? _replyTo!['id']).toString(),
+      });
       _c.clear();
+      _replyTo = null;
       await _load();
     } catch (e) {
       if (mounted) {
@@ -890,8 +892,21 @@ class _CommentsSheetState extends State<_CommentsSheet> {
     if (mounted) setState(() => _sending = false);
   }
 
+  // মূল কমেন্ট, তার নিচে তার রিপ্লাইগুলো
+  List<Map<String, dynamic>> _flat() {
+    final ids = {for (final r in _rows) r['id'].toString()};
+    final tops = _rows.where((r) => r['parent_id'] == null || !ids.contains(r['parent_id'].toString()));
+    final out = <Map<String, dynamic>>[];
+    for (final tp in tops) {
+      out.add(tp);
+      out.addAll(_rows.where((r) => r['parent_id']?.toString() == tp['id'].toString()));
+    }
+    return out;
+  }
+
   Future<void> _del(Map<String, dynamic> r) async {
     try {
+      await supabase.from('status_comments').delete().eq('parent_id', r['id'].toString()).then((_) {}, onError: (_) {});
       await supabase.from('status_comments').delete().eq('id', r['id']);
       await _load();
     } catch (_) {}
@@ -917,16 +932,36 @@ class _CommentsSheetState extends State<_CommentsSheet> {
                         child: m.Text(t('প্রথম কমেন্টটা তুমি করো!', 'Be the first to comment!'),
                             style: TextStyle(color: Theme.of(context).hintColor)))
                     : ListView.builder(
-                        itemCount: _rows.length,
+                        itemCount: _flat().length,
                         itemBuilder: (context, i) {
-                          final r = _rows[i];
+                          final r = _flat()[i];
                           final u = r['user_id'] as String;
+                          final isReply = r['parent_id'] != null;
                           final canDel = u == myId || widget.ownerId == myId;
                           return ListTile(
-                            leading: Avatar(nameOf(u), uid: u, radius: 18),
-                            title: m.Text(u == myId ? t('তুমি', 'You') : nameOf(u),
-                                style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14)),
-                            subtitle: m.Text((r['text'] as String?) ?? ''),
+                            contentPadding: EdgeInsets.only(left: isReply ? 56 : 16, right: 8),
+                            leading: Avatar(nameOf(u), uid: u, radius: isReply ? 14 : 18),
+                            title: GestureDetector(
+                              onTap: () => Navigator.push(
+                                  context, MaterialPageRoute(builder: (_) => UserProfilePage(uid: u))),
+                              child: m.Text(u == myId ? t('তুমি', 'You') : nameOf(u),
+                                  style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14)),
+                            ),
+                            subtitle: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                              m.Text((r['text'] as String?) ?? ''),
+                              GestureDetector(
+                                onTap: () {
+                                  setState(() => _replyTo = r);
+                                  _c.text = '@${nameOf(u)} ';
+                                  _c.selection = TextSelection.collapsed(offset: _c.text.length);
+                                },
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(vertical: 4),
+                                  child: m.Text(t('রিপ্লাই', 'Reply'),
+                                      style: TextStyle(fontSize: 12, color: Theme.of(context).hintColor, fontWeight: FontWeight.w600)),
+                                ),
+                              ),
+                            ]),
                             trailing: canDel
                                 ? IconButton(
                                     icon: const Icon(Icons.close, size: 18), onPressed: () => _del(r))
@@ -935,6 +970,21 @@ class _CommentsSheetState extends State<_CommentsSheet> {
                         },
                       ),
           ),
+          if (_replyTo != null)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 8, 0),
+              child: Row(children: [
+                Expanded(
+                    child: m.Text('${t('রিপ্লাই দিচ্ছ', 'Replying to')}: ${nameOf(_replyTo!['user_id'] as String)}',
+                        style: TextStyle(fontSize: 12, color: Theme.of(context).hintColor))),
+                IconButton(
+                    icon: const Icon(Icons.close, size: 16),
+                    onPressed: () => setState(() {
+                          _replyTo = null;
+                          _c.clear();
+                        })),
+              ]),
+            ),
           Padding(
             padding: const EdgeInsets.fromLTRB(12, 4, 8, 12),
             child: Row(children: [

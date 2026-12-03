@@ -943,8 +943,14 @@ class _Bubble extends StatelessWidget {
         if (!mine && showName && !isImage)
           Align(
             alignment: Alignment.centerLeft,
-            child: m.Text((msg['username'] ?? '').toString(),
-                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: scheme.primary)),
+            child: GestureDetector(
+              onTap: () {
+                final u = msg['user_id'] as String?;
+                if (u != null) Navigator.push(context, MaterialPageRoute(builder: (_) => UserProfilePage(uid: u)));
+              },
+              child: m.Text((msg['username'] ?? '').toString(),
+                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: scheme.primary)),
+            ),
           ),
         Align(alignment: Alignment.centerLeft, child: body),
         if (!isImage) ...[const SizedBox(height: 2), _meta(context)],

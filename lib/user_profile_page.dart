@@ -330,7 +330,17 @@ class _UserProfilePageState extends State<UserProfilePage> {
           const Divider(height: 28),
           m.Text(t('পোস্ট / স্ট্যাটাস', 'Posts / Status'),
               style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
-          if (_loading)
+          if (p?['locked'] == true && widget.uid != myId && !_connected)
+            Padding(
+              padding: const EdgeInsets.all(30),
+              child: Column(children: [
+                const Icon(Icons.lock_outline, size: 40),
+                const SizedBox(height: 8),
+                m.Text(t('এই প্রোফাইল লক করা। কানেক্ট হলে পোস্ট দেখতে পারবে।', 'This profile is locked. Connect to see their posts.'),
+                    textAlign: TextAlign.center),
+              ]),
+            )
+          else if (_loading)
             const Padding(padding: EdgeInsets.all(30), child: Center(child: CircularProgressIndicator()))
           else if (_err != null)
             Padding(padding: const EdgeInsets.all(20), child: m.Text(_err!))
