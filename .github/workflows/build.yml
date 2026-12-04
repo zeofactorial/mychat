@@ -57,7 +57,7 @@ jobs:
         run: |
           mkdir -p android/app/src/main/res/raw
           cp android_res/raw/* android/app/src/main/res/raw/
-          cp -r android_res/mipmap-* android/app/src/main/res/
+          if ls android_res/mipmap-* >/dev/null 2>&1; then cp -r android_res/mipmap-* android/app/src/main/res/; fi
           mkdir -p ~/.android
           cp signing/debug.keystore ~/.android/debug.keystore
 
