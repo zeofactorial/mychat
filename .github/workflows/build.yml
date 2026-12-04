@@ -49,6 +49,14 @@ jobs:
                      '<property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="chat_presence"/>'
                      '</service>')
               t = t.replace('</application>', svc + '\n    </application>', 1)
+          if 'android.intent.action.SEND"' not in t:
+              flt = ('<intent-filter><action android:name="android.intent.action.SEND"/>'
+                     '<category android:name="android.intent.category.DEFAULT"/><data android:mimeType="*/*"/></intent-filter>'
+                     '<intent-filter><action android:name="android.intent.action.SEND_MULTIPLE"/>'
+                     '<category android:name="android.intent.category.DEFAULT"/><data android:mimeType="*/*"/></intent-filter>')
+              i = t.index('</activity>')
+              t = t[:i] + flt + t[i:]
+          t = t.replace('android:launchMode="singleTop"', 'android:launchMode="singleTask"')
           f.write_text(t)
           print(t)
           PY
