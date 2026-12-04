@@ -1,4 +1,5 @@
 import 'app_extras.dart' show isVideoName, VideoPlayerPage;
+import 'chat_media.dart';
 import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
@@ -277,6 +278,8 @@ class _ChatPageState extends State<ChatPage> {
           child: Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [
             item(Icons.photo_library, const Color(0xFF16A34A), t('ছবি', 'Photo'),
                 () => _pick(FileType.image, 'image')),
+            item(Icons.videocam, const Color(0xFF2563EB), t('ভিডিও', 'Video'),
+                () => _pick(FileType.video, 'file')),
             item(Icons.insert_drive_file, const Color(0xFFEA580C), t('ফাইল', 'File'),
                 () => _pick(FileType.any, 'file')),
           ]),
@@ -396,6 +399,23 @@ class _ChatPageState extends State<ChatPage> {
               ]),
             ),
           ),
+          if (msg['media_path'] != null && (msg['kind'] ?? 'text') != 'text')
+            ListTile(
+              leading: const Icon(Icons.download),
+              title: m.Text(t('ডাউনলোড', 'Download')),
+              onTap: () async {
+                Navigator.pop(context);
+                try {
+                  final u = await signedUrl(msg['media_path'].toString());
+                  if (mounted) {
+                    await downloadMedia(context, u,
+                        (msg['media_name'] ?? msg['media_path'].toString().split('/').last).toString());
+                  }
+                } catch (e) {
+                  _snack('$e');
+                }
+              },
+            ),
           ListTile(
             leading: const Icon(Icons.forward),
             title: m.Text(t('ফরওয়ার্ড', 'Forward')),
@@ -630,6 +650,11 @@ class _ChatPageState extends State<ChatPage> {
           tooltip: t('ছবি', 'Photo'),
           icon: const Icon(Icons.image_outlined),
           onPressed: () => _pick(FileType.image, 'image'),
+        ),
+        IconButton(
+          tooltip: t('ভিডিও', 'Video'),
+          icon: const Icon(Icons.videocam_outlined),
+          onPressed: () => _pick(FileType.video, 'file'),
         ),
         IconButton(
           tooltip: t('ফাইল', 'File'),
@@ -927,33 +952,41 @@ class _Bubble extends StatelessWidget {
     } else if (path != null && kind == 'voice') {
       body = VoiceBubble(path: path, durationMs: (msg['duration_ms'] as num?)?.toInt() ?? 0, color: scheme.primary);
     } else if (path != null && kind == 'file') {
-      final isVid = isVideoName((msg['media_name'] ?? path).toString());
-      body = InkWell(
-        onTap: () async {
-          try {
-            final u = await signedUrl(path);
-            if (isVid) {
-              if (context.mounted) {
-                Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                        builder: (_) => VideoPlayerPage(url: u, title: (msg['media_name'] ?? 'Video').toString())));
-              }
-              return;
-            }
-            await launchUrl(Uri.parse(u), mode: LaunchMode.externalApplication);
-          } catch (_) {}
+      final nm = (msg['media_name'] ?? 'file').toString();
+      final isVid = isVideoName(nm.contains('.') ? nm : path);
+      body = FutureBuilder<String>(
+        future: signedUrl(path),
+        builder: (c, sn) {
+          final u = sn.data;
+          if (isVid) {
+            return u == null
+                ? const SizedBox(width: 250, height: 140, child: Center(child: CircularProgressIndicator(strokeWidth: 2)))
+                : InlineVideo(url: u, title: nm);
+          }
+          return Row(mainAxisSize: MainAxisSize.min, children: [
+            Flexible(
+              child: InkWell(
+                onTap: u == null ? null : () => launchUrl(Uri.parse(u), mode: LaunchMode.externalApplication),
+                child: Row(mainAxisSize: MainAxisSize.min, children: [
+                  Icon(Icons.insert_drive_file, size: 34, color: scheme.primary),
+                  const SizedBox(width: 8),
+                  Flexible(
+                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      m.Text(nm, maxLines: 2, style: TextStyle(color: fgC)),
+                      m.Text(fmtSize(msg['media_size']), style: TextStyle(fontSize: 11, color: Theme.of(context).hintColor)),
+                    ]),
+                  ),
+                ]),
+              ),
+            ),
+            IconButton(
+              tooltip: t('ডাউনলোড', 'Download'),
+              visualDensity: VisualDensity.compact,
+              icon: Icon(Icons.download_rounded, color: scheme.primary),
+              onPressed: u == null ? null : () => downloadMedia(context, u, nm),
+            ),
+          ]);
         },
-        child: Row(mainAxisSize: MainAxisSize.min, children: [
-          Icon(isVid ? Icons.play_circle_fill : Icons.insert_drive_file, size: 34, color: scheme.primary),
-          const SizedBox(width: 8),
-          Flexible(
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              m.Text((msg['media_name'] ?? 'file').toString(), maxLines: 2, style: TextStyle(color: fgC)),
-              m.Text(fmtSize(msg['media_size']), style: TextStyle(fontSize: 11, color: Theme.of(context).hintColor)),
-            ]),
-          ),
-        ]),
       );
     } else {
       body = linkedText(context, (msg['content'] ?? '').toString(), TextStyle(fontSize: 16, color: fgC));

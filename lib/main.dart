@@ -1471,7 +1471,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             : _tab == 1
                 ? FloatingActionButton(onPressed: _newGroup, child: const Icon(Icons.group_add))
                 : null,
-        bottomNavigationBar: NavigationBar(
+        bottomNavigationBar: _floatNav(NavigationBar(
           selectedIndex: _tab,
           onDestinationSelected: (i) => setState(() => _tab = i),
           destinations: [
@@ -1492,7 +1492,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 selectedIcon: const Icon(Icons.settings),
                 label: t('সেটিংস', 'Settings')),
           ],
-        ),
+        )),
       )),
     );
   }
@@ -1616,3 +1616,16 @@ class _GroupCreatePageState extends State<GroupCreatePage> {
     );
   }
 }
+
+
+/// নিচের নেভিগেশন বার: গোল কোণা, ভাসমান কার্ডের মতো
+Widget _floatNav(Widget nav) => Padding(
+      padding: const EdgeInsets.fromLTRB(14, 0, 14, 10),
+      child: Material(
+        elevation: 6,
+        shadowColor: Colors.black26,
+        borderRadius: BorderRadius.circular(30),
+        clipBehavior: Clip.antiAlias,
+        child: nav,
+      ),
+    );

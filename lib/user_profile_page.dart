@@ -216,26 +216,32 @@ class _UserProfilePageState extends State<UserProfilePage> {
 
   Future<void> _loadCircle() async {
     try {
-      final r = await supabase.from('circles').select('member_id').eq('user_id', myId).eq('member_id', widget.uid);
+      final r = await supabase
+          .from('circle_marks')
+          .select('from_user')
+          .or('and(from_user.eq.$myId,to_user.eq.${widget.uid}),and(from_user.eq.${widget.uid},to_user.eq.$myId)');
       if (mounted) setState(() => _circled = (r as List).isNotEmpty);
     } catch (_) {}
   }
 
-  Future<void> _toggleCircle() async {
-    final was = _circled;
-    setState(() => _circled = !was);
+  /// "সার্কেলে যোগ করো": সামনের জনের নোটিফিকেশনে রিকোয়েস্ট যায়। সে গ্রহণ করলে Circled হবে ও সরাসরি মেসেজ করা যাবে
+  Future<void> _addCircle() async {
+    setState(() => _sending = true);
     try {
-      if (was) {
-        await supabase.from('circles').delete().eq('user_id', myId).eq('member_id', widget.uid);
+      final res = await supabase.rpc('send_chat_request', params: {'other': widget.uid});
+      if (res == 'sent' || res == 'pending' || res == 'accepted') {
+        await supabase.from('circle_marks').insert({'from_user': myId, 'to_user': widget.uid});
+        if (mounted) setState(() => _reqState = res == 'accepted' ? null : 'sent');
+        _snack(context, t('সার্কেল রিকোয়েস্ট পাঠানো হয়েছে', 'Circle request sent'));
+      } else if (res == 'incoming') {
+        _snack(context, t('সে আগেই রিকোয়েস্ট পাঠিয়েছে, নোটিফিকেশনে গিয়ে গ্রহণ করো', 'They already sent you a request. Accept it in Notifications.'));
       } else {
-        await supabase.from('circles').insert({'user_id': myId, 'member_id': widget.uid});
+        _snack(context, '$res');
       }
     } catch (e) {
-      if (mounted) {
-        setState(() => _circled = was);
-        _snack(context, '$e');
-      }
+      _snack(context, '$e');
     }
+    if (mounted) setState(() => _sending = false);
   }
 
   Future<void> _checkConn() async {
@@ -360,16 +366,19 @@ class _UserProfilePageState extends State<UserProfilePage> {
           if (widget.uid != myId) ...[
             const SizedBox(height: 14),
             Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-              _circled
-                  ? FilledButton.icon(
-                      onPressed: _toggleCircle,
-                      icon: const Icon(Icons.check),
-                      label: m.Text(t('সার্কেলে আছে', 'Circled')))
-                  : OutlinedButton.icon(
-                      onPressed: _toggleCircle,
-                      icon: const Icon(Icons.group_add_outlined),
-                      label: m.Text(t('সার্কেলে যোগ করো', 'Add to Circle'))),
-              const SizedBox(width: 10),
+              if (_connected && _circled) ...[
+                FilledButton.tonalIcon(
+                    onPressed: null,
+                    icon: const Icon(Icons.check),
+                    label: m.Text(t('সার্কেলে আছে', 'Circled'))),
+                const SizedBox(width: 10),
+              ] else if (!_connected && _reqState == null) ...[
+                OutlinedButton.icon(
+                    onPressed: _sending ? null : _addCircle,
+                    icon: const Icon(Icons.group_add_outlined),
+                    label: m.Text(t('সার্কেলে যোগ করো', 'Add to Circle'))),
+                const SizedBox(width: 10),
+              ],
               FilledButton.icon(
                 onPressed: (_sending || (!_connected && (_reqState == 'sent' || _reqState == 'pending'))) ? null : _message,
                 icon: Icon(_connected
@@ -380,7 +389,7 @@ class _UserProfilePageState extends State<UserProfilePage> {
                 label: m.Text(_connected
                     ? t('মেসেজ', 'Message')
                     : (_reqState == 'sent' || _reqState == 'pending')
-                        ? t('রিকোয়েস্ট করা হয়েছে', 'Requested')
+                        ? (_circled ? t('সার্কেল রিকোয়েস্ট করা হয়েছে', 'Circle requested') : t('রিকোয়েস্ট করা হয়েছে', 'Requested'))
                         : t('মেসেজ রিকোয়েস্ট', 'Message request')),
               ),
             ]),

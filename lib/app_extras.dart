@@ -98,7 +98,11 @@ class _ActivityListState extends State<ActivityList> {
             subtitle: m.Text(notifText(r), maxLines: 2, overflow: TextOverflow.ellipsis),
             trailing: m.Text(fmtShort(r['created_at']), style: TextStyle(fontSize: 12, color: Theme.of(context).hintColor)),
             onTap: () => Navigator.push(
-                context, MaterialPageRoute(builder: (_) => UserProfilePage(uid: r['from_user'] as String))),
+                context,
+                MaterialPageRoute(
+                    builder: (_) => r['status_id'] != null
+                        ? PostViewPage(id: r['status_id'].toString())
+                        : UserProfilePage(uid: r['from_user'] as String))),
           ),
       ]),
     );

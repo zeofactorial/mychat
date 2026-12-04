@@ -1,4 +1,5 @@
 import 'app_extras.dart' show ActivityList;
+import 'user_profile_page.dart' show UserProfilePage;
 import 'package:flutter/material.dart' hide Text;
 import 'package:flutter/material.dart' as m show Text;
 
@@ -18,6 +19,7 @@ class _RequestsPageState extends State<RequestsPage> {
   List<Map<String, dynamic>> _in = [];
   List<Map<String, dynamic>> _out = [];
   bool _loading = true;
+  final Set<String> _cIn = {}, _cOut = {}; // সার্কেল রিকোয়েস্ট (কে আমাকে / আমি কাকে)
 
   @override
   void initState() {
@@ -33,6 +35,18 @@ class _RequestsPageState extends State<RequestsPage> {
           .select()
           .order('created_at', ascending: false);
       final all = List<Map<String, dynamic>>.from(rows);
+      try {
+        final cm = await supabase.from('circle_marks').select();
+        _cIn.clear();
+        _cOut.clear();
+        for (final c in cm) {
+          if (c['to_user'] == myId) {
+            _cIn.add(c['from_user'] as String);
+          } else {
+            _cOut.add(c['to_user'] as String);
+          }
+        }
+      } catch (_) {}
       if (!mounted) return;
       setState(() {
         _in = all.where((r) => r['to_user'] == myId && r['status'] == 'pending').toList();
@@ -88,7 +102,11 @@ class _RequestsPageState extends State<RequestsPage> {
           ListTile(
             leading: Avatar(nameOf(r['from_user'] as String), uid: r['from_user'] as String),
             title: m.Text(nameOf(r['from_user'] as String)),
-            subtitle: m.Text(t('তোমার সাথে চ্যাট করতে চায়', 'wants to chat with you')),
+            subtitle: m.Text(_cIn.contains(r['from_user'])
+                ? t('তোমাকে নিজের সার্কেলে যোগ করতে চায়', 'wants to add you to their Circle')
+                : t('তোমার সাথে চ্যাট করতে চায়', 'wants to chat with you')),
+            onTap: () => Navigator.push(context,
+                MaterialPageRoute(builder: (_) => UserProfilePage(uid: r['from_user'] as String))),
             trailing: Row(mainAxisSize: MainAxisSize.min, children: [
               IconButton(
                 icon: const Icon(Icons.close, color: Colors.red),
@@ -114,10 +132,14 @@ class _RequestsPageState extends State<RequestsPage> {
             leading: Avatar(nameOf(r['to_user'] as String), uid: r['to_user'] as String),
             title: m.Text(nameOf(r['to_user'] as String)),
             subtitle: m.Text(r['status'] == 'accepted'
-                ? t('গ্রহণ করেছে, চ্যাট করতে চাপো', 'Accepted, tap to chat')
+                ? (_cOut.contains(r['to_user'])
+                    ? t('সার্কেলে যোগ হয়েছে (Circled), চ্যাট করতে চাপো', 'Circled, tap to chat')
+                    : t('গ্রহণ করেছে, চ্যাট করতে চাপো', 'Accepted, tap to chat'))
                 : r['status'] == 'declined'
                     ? t('বাতিল করেছে', 'Declined')
-                    : t('অপেক্ষায় আছে', 'Pending')),
+                    : (_cOut.contains(r['to_user'])
+                        ? t('সার্কেল রিকোয়েস্ট, অপেক্ষায়', 'Circle request, pending')
+                        : t('অপেক্ষায় আছে', 'Pending'))),
             trailing: Icon(
               r['status'] == 'accepted'
                   ? Icons.check_circle
@@ -138,7 +160,8 @@ class _RequestsPageState extends State<RequestsPage> {
                       'other_id': r['to_user'],
                       'open_dm': true,
                     })
-                : null,
+                : () => Navigator.push(context,
+                    MaterialPageRoute(builder: (_) => UserProfilePage(uid: r['to_user'] as String))),
           ),
       ],
     );

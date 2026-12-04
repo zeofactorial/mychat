@@ -11,7 +11,7 @@ class AppColorTheme {
 }
 
 const colorThemes = <AppColorTheme>[
-  AppColorTheme('Teal', Color(0xFF087F72), Color(0xFF0FA897), Color(0xFFF2FAF8)),
+  AppColorTheme('Teal', Color(0xFF0B8F63), Color(0xFF22B988), Color(0xFFEAF8F2)),
   AppColorTheme('Messenger', Color(0xFF0084FF), Color(0xFFA033FF), Color(0xFFEFF5FF)),
   AppColorTheme('Sunset', Color(0xFFFF7A18), Color(0xFFFF2E93), Color(0xFFFFF4EA)),
   AppColorTheme('Ocean', Color(0xFF00B4DB), Color(0xFF0066FF), Color(0xFFE9F9FF)),
@@ -47,7 +47,9 @@ ThemeData buildTheme(Brightness b) {
       backgroundColor: card,
       surfaceTintColor: Colors.transparent,
       elevation: 0,
-      indicatorColor: a.c1.withAlpha(dark ? 70 : 36),
+      indicatorColor: a.c1.withAlpha(dark ? 70 : 40),
+      indicatorShape: const StadiumBorder(),
+      height: 66,
     ),
     floatingActionButtonTheme: FloatingActionButtonThemeData(
       backgroundColor: a.c1,
