@@ -61,6 +61,7 @@ const Map<String, (String, String?)> soundOptions = {
   'alarm': ('অ্যালার্ম', 'content://settings/system/alarm_alert'),
   'silent': ('নিঃশব্দ', null),
   'pop': ('Pop', 'android.resource://com.rakib.mychat/raw/pop'),
+  'mychat': ('MyChat', 'android.resource://com.rakib.mychat/raw/mychat_tone'),
   'bubble': ('Bubble', 'android.resource://com.rakib.mychat/raw/bubble'),
   'chime': ('Chime', 'android.resource://com.rakib.mychat/raw/chime'),
   'dingdong': ('Ding-Dong', 'android.resource://com.rakib.mychat/raw/dingdong'),
@@ -127,7 +128,7 @@ Future<void> fcmBackgroundHandler(RemoteMessage msg) async {
   final body = msg.data['body']?.toString() ?? '';
   final ln = FlutterLocalNotificationsPlugin();
   await ln.initialize(const InitializationSettings(android: AndroidInitializationSettings('@mipmap/ic_launcher')));
-  final ch = msg.data['channel']?.toString() ?? 'msg_bubble';
+  final ch = msg.data['channel']?.toString() ?? 'msg_mychat';
   await ln.show(
     msg.hashCode,
     title,
@@ -177,7 +178,7 @@ Future<void> initFcm() async {
       final nBody = n?.body ?? msg.data['body']?.toString();
       if (nTitle == null && nBody == null) return;
       if (openConversationId != null && msg.data['conversation_id'] == openConversationId) return;
-      final ch = msg.data['channel'] ?? 'msg_bubble';
+      final ch = msg.data['channel'] ?? 'msg_mychat';
       // সুন্দর পপআপ দেখাও, আর সাউন্ডের জন্য সিস্টেম নোটিফিকেশন মুহূর্তের মধ্যে সরে যাবে
       showMessagePopup(
         title: nTitle ?? 'MyChat',

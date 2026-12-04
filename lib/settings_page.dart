@@ -22,7 +22,7 @@ class SettingsPage extends StatefulWidget {
 
 class _SettingsPageState extends State<SettingsPage> {
   late final TextEditingController _name = TextEditingController(text: myName);
-  String _sound = (profiles[myId]?['sound'] as String?) ?? 'bubble';
+  String _sound = (profiles[myId]?['sound'] as String?) ?? 'mychat';
   bool _bg = false;
   bool _busy = false;
   bool _auto = true;

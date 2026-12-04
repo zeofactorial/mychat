@@ -272,7 +272,7 @@ class NotificationsPage extends StatefulWidget {
 }
 
 class _NotificationsPageState extends State<NotificationsPage> {
-  String _sound = (profiles[myId]?['sound'] as String?) ?? 'bubble';
+  String _sound = (profiles[myId]?['sound'] as String?) ?? 'mychat';
   bool _bg = false;
 
   @override
