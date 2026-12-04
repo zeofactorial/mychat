@@ -54,6 +54,8 @@ void showMessagePopup({
   String? conversationId,
   bool isGroup = false,
   String? otherId,
+  bool verified = false,
+  VoidCallback? onTap,
 }) {
   final overlay = navKey.currentState?.overlay;
   if (overlay == null) return;
@@ -72,16 +74,18 @@ void showMessagePopup({
     builder: (_) => _PopupCard(
       title: title,
       body: body,
-      style: _styles[title.hashCode.abs() % _styles.length],
+      verified: verified,
+      style: _styles[verified ? 0 : title.hashCode.abs() % _styles.length],
       onClosed: close,
-      onOpen: (conversationId == null && otherId == null)
+      onOpen: onTap ??
+          ((conversationId == null && otherId == null)
           ? null
           : () => openChatFromData({
                 'conversation_id': conversationId,
                 'is_group': isGroup,
                 'sender_id': otherId,
                 'title': title,
-              }),
+              })),
     ),
   );
   _entry = e;
@@ -91,10 +95,12 @@ void showMessagePopup({
 class _PopupCard extends StatefulWidget {
   final String title, body;
   final _PStyle style;
+  final bool verified;
   final VoidCallback onClosed;
   final VoidCallback? onOpen;
   const _PopupCard(
-      {required this.title,
+      {this.verified = false,
+      required this.title,
       required this.body,
       required this.style,
       required this.onClosed,
@@ -206,6 +212,11 @@ class _PopupCardState extends State<_PopupCard> with SingleTickerProviderStateMi
                     style: TextStyle(
                         color: s.fg, fontSize: 18, fontWeight: FontWeight.w800, decoration: TextDecoration.none)),
               ),
+              if (widget.verified)
+                Padding(
+                  padding: const EdgeInsets.only(left: 5),
+                  child: Icon(Icons.verified, color: s.accent, size: 19),
+                ),
               if (s.heart) const Text(' 💕', style: TextStyle(fontSize: 16, decoration: TextDecoration.none)),
             ]),
             const SizedBox(height: 2),

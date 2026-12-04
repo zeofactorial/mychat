@@ -56,5 +56,16 @@ ThemeData buildTheme(Brightness b) {
       shape: const CircleBorder(),
     ),
     bottomSheetTheme: BottomSheetThemeData(backgroundColor: card, surfaceTintColor: Colors.transparent),
+    // সব ছোট বার্তা (SnackBar) পপআপ কার্ডের স্টাইলে: ভাসমান, গোলাকার, রঙিন বর্ডার, ✕ বাটন
+    snackBarTheme: SnackBarThemeData(
+      behavior: SnackBarBehavior.floating,
+      backgroundColor: const Color(0xFF14123A),
+      contentTextStyle: const TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.w500),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22), side: BorderSide(color: a.c1, width: 1.4)),
+      elevation: 8,
+      insetPadding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+      showCloseIcon: true,
+      closeIconColor: Colors.white,
+    ),
   );
 }
