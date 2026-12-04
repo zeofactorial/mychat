@@ -55,8 +55,64 @@ class _StatusTabState extends State<StatusTab> {
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: m.Text(s)));
   }
 
+  final Map<String, Map<String, dynamic>> _feed = {}; // সব পোস্ট (id -> পোস্ট)
+  bool _more = true, _loadingMore = false;
+
+  List<Map<String, dynamic>> get _feedList => _feed.values.toList()
+    ..sort((a, b) => b['created_at'].toString().compareTo(a['created_at'].toString()));
+
+  // রিঅ্যাকশন ও কমেন্টের সংখ্যা আনা (৪০টা করে)
+  Future<void> _extras(List<String> ids, Map<String, List<Map<String, dynamic>>> reacts, Map<String, int> cc) async {
+    for (final id in ids) {
+      reacts[id] = [];
+      cc[id] = 0;
+    }
+    for (var i = 0; i < ids.length; i += 40) {
+      final part = ids.sublist(i, i + 40 > ids.length ? ids.length : i + 40);
+      try {
+        final rr = await supabase.from('status_reactions').select('status_id,user_id,emoji').inFilter('status_id', part);
+        for (final r in rr) {
+          reacts.putIfAbsent(r['status_id'] as String, () => []).add(Map<String, dynamic>.from(r));
+        }
+      } catch (_) {}
+      try {
+        final cr = await supabase.from('status_comments').select('status_id').inFilter('status_id', part);
+        for (final r in cr) {
+          final k = r['status_id'] as String;
+          cc[k] = (cc[k] ?? 0) + 1;
+        }
+      } catch (_) {}
+    }
+  }
+
+  /// older=false: নতুন পোস্ট আনো (ওপরে), older=true: আরও ২০টা পুরনো পোস্ট আনো
+  Future<void> _fetchFeed({bool older = false}) async {
+    if (older && (_loadingMore || !_more)) return;
+    if (older && mounted) setState(() => _loadingMore = true);
+    try {
+      final list = _feedList;
+      var q = supabase.from('statuses').select();
+      if (list.isNotEmpty) {
+        q = older ? q.lt('created_at', list.last['created_at']) : q.gt('created_at', list.first['created_at']);
+      }
+      final rows = await q.order('created_at', ascending: false).limit(20);
+      final reacts = <String, List<Map<String, dynamic>>>{};
+      final cc = <String, int>{};
+      await _extras([for (final r in rows) r['id'] as String], reacts, cc);
+      if (!mounted) return;
+      setState(() {
+        for (final r in rows) {
+          _feed[r['id'] as String] = Map<String, dynamic>.from(r);
+        }
+        _reacts = {..._reacts, ...reacts};
+        _cc = {..._cc, ...cc};
+        if ((older || list.isEmpty) && rows.length < 20) _more = false;
+      });
+    } catch (_) {}
+    if (older && mounted) setState(() => _loadingMore = false);
+  }
+
   Future<void> _load() async {
-    if (!Backup.enabled.value) return;
     try {
       final since = DateTime.now().toUtc().subtract(const Duration(hours: 24)).toIso8601String();
       final rows = await supabase
@@ -68,31 +124,21 @@ class _StatusTabState extends State<StatusTab> {
       for (final r in rows) {
         by.putIfAbsent(r['user_id'] as String, () => []).add(Map<String, dynamic>.from(r));
       }
-      final ids = [for (final l in by.values) for (final r in l) r['id']];
-      var reacts = <String, List<Map<String, dynamic>>>{};
-      var cc = <String, int>{};
-      if (ids.isNotEmpty) {
-        try {
-          final rr = await supabase.from('status_reactions').select('status_id,user_id,emoji').inFilter('status_id', ids);
-          for (final r in rr) {
-            reacts.putIfAbsent(r['status_id'] as String, () => []).add(Map<String, dynamic>.from(r));
-          }
-        } catch (_) {}
-        try {
-          final cr = await supabase.from('status_comments').select('status_id').inFilter('status_id', ids);
-          for (final r in cr) {
-            cc[r['status_id'] as String] = (cc[r['status_id'] as String] ?? 0) + 1;
-          }
-        } catch (_) {}
-      }
+      final live = <String>{for (final r in rows) r['id'] as String};
+      final reacts = <String, List<Map<String, dynamic>>>{};
+      final cc = <String, int>{};
+      await _extras(live.toList(), reacts, cc);
       if (mounted) {
         setState(() {
           _by = by;
-          _reacts = reacts;
-          _cc = cc;
+          _reacts = {..._reacts, ...reacts};
+          _cc = {..._cc, ...cc};
+          // ২৪ ঘণ্টার মধ্যের যে পোস্ট সার্ভারে আর নেই, সেটা মোছা হয়েছে
+          _feed.removeWhere((id, r) => !live.contains(id) && r['created_at'].toString().compareTo(since) >= 0);
         });
       }
     } catch (_) {}
+    await _fetchFeed();
   }
 
   Future<void> _enableBackup() async {
@@ -165,6 +211,7 @@ class _StatusTabState extends State<StatusTab> {
   Future<void> _deleteStatus(Map<String, dynamic> st) async {
     try {
       await supabase.from('statuses').delete().eq('id', st['id']);
+      if (mounted) setState(() => _feed.remove(st['id']));
       await _load();
     } catch (e) {
       _snack(t('মোছা যায়নি: $e', 'Could not delete: $e'));
@@ -326,13 +373,7 @@ class _StatusTabState extends State<StatusTab> {
 
   @override
   Widget build(BuildContext context) {
-    return ValueListenableBuilder<bool>(
-      valueListenable: Backup.enabled,
-      builder: (context, on, _) {
-        if (!on) return _locked(context);
-        return _body(context);
-      },
-    );
+    return _body(context);
   }
 
   Widget _body(BuildContext context) {
@@ -350,11 +391,17 @@ class _StatusTabState extends State<StatusTab> {
         if (ha != hb) return ha - hb;
         return ((a['username'] as String?) ?? '').compareTo((b['username'] as String?) ?? '');
       });
-    final feed = <Map<String, dynamic>>[for (final l in _by.values) ...l]
-      ..sort((a, b) => b['created_at'].toString().compareTo(a['created_at'].toString()));
+    final feed = _feedList;
     return RefreshIndicator(
       onRefresh: _load,
-      child: ListView(
+      child: NotificationListener<ScrollUpdateNotification>(
+        onNotification: (n) {
+          if (n.depth == 0 && n.metrics.axis == Axis.vertical && n.metrics.extentAfter < 500) {
+            Future.microtask(() => _fetchFeed(older: true));
+          }
+          return false;
+        },
+        child: ListView(
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
         children: [
           Padding(
@@ -470,9 +517,32 @@ class _StatusTabState extends State<StatusTab> {
                     style: TextStyle(color: Theme.of(context).hintColor)),
               ),
             ),
+          if (feed.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: m.Text(t('সব পোস্ট', 'All posts'), style: Theme.of(context).textTheme.titleMedium),
+            ),
           for (final st in feed) _card(context, st),
+          if (_loadingMore)
+            const Padding(padding: EdgeInsets.all(16), child: Center(child: CircularProgressIndicator())),
+          if (!_loadingMore && _more && feed.isNotEmpty)
+            Center(
+              child: TextButton(
+                onPressed: () => _fetchFeed(older: true),
+                child: m.Text(t('আরও পুরনো পোস্ট', 'Load older posts')),
+              ),
+            ),
+          if (!_more && feed.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.all(16),
+              child: Center(
+                child: m.Text(t('সব পোস্ট দেখা হয়ে গেছে', "You've seen all posts"),
+                    style: TextStyle(color: Theme.of(context).hintColor)),
+              ),
+            ),
         ],
       ),
+    ),
     );
   }
 }
@@ -482,7 +552,10 @@ String timeAgo(dynamic iso) {
   final d = DateTime.now().difference(DateTime.parse(iso.toString()).toLocal());
   if (d.inMinutes < 1) return t('এইমাত্র', 'now');
   if (d.inMinutes < 60) return '${d.inMinutes}m';
-  return '${d.inHours}h';
+  if (d.inHours < 24) return '${d.inHours}h';
+  if (d.inDays < 7) return '${d.inDays}d';
+  final x = DateTime.parse(iso.toString()).toLocal();
+  return '${x.day}/${x.month}/${x.year}';
 }
 
 // ---------------- স্ট্যাটাস ভিউয়ার ----------------

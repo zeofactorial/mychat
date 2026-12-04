@@ -14,6 +14,7 @@ import 'bg_service.dart';
 import 'call_service.dart';
 import 'chat_page.dart';
 import 'backup.dart';
+import 'backup_flow.dart';
 import 'backup_setup.dart';
 import 'config.dart';
 import 'i18n.dart';
@@ -693,14 +694,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     await _loadConvs();
     _touchSeen();
     startBgIfEnabled();
-    _askBackup();
-  }
-
-  // লগইন/সাইন আপের পর ব্যাকআপ চালু না থাকলে সেটআপ স্ক্রিন (Restore সহ) দেখায়
-  Future<void> _askBackup() async {
-    if (Backup.enabled.value || !mounted) return;
-    await Navigator.push(
-        context, MaterialPageRoute(fullscreenDialog: true, builder: (_) => const BackupSetupPage()));
   }
 
   Future<void> _setupPush() async {
@@ -1147,6 +1140,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               ],
             ),
           ]),
+          const BackupBar(),
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
             child: TextField(

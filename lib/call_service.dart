@@ -29,6 +29,19 @@ List<Map<String, dynamic>> get kIceServers => [
 
 Widget m_text(String s) => m.Text(s);
 
+String netLabel(String n) {
+  switch (n) {
+    case 'slow':
+      return 'Slow network';
+    case 'weak':
+      return 'Weak connection';
+    case 'reconnecting':
+      return 'Reconnecting...';
+    default:
+      return '';
+  }
+}
+
 String _fmt(int s) => '${(s ~/ 60).toString().padLeft(2, '0')}:${(s % 60).toString().padLeft(2, '0')}';
 
 class CallService {
@@ -210,7 +223,7 @@ class CallService {
                 child: ValueListenableBuilder<int>(
                   valueListenable: s.seconds,
                   builder: (_, sec, __) => m.Text(
-                      '📞 ${s.peerName} · ${sec > 0 ? _fmt(sec) : '...'} — ${t('ট্যাপ করে কলে ফিরো', 'Tap to return to call')}',
+                      '📞 ${s.peerName} · ${sec > 0 ? _fmt(sec) : '...'}${s.net.value == 'ok' ? '' : ' · ${netLabel(s.net.value)}'} — ${t('ট্যাপ করে কলে ফিরো', 'Tap to return to call')}',
                       style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600)),
                 ),
               ),
@@ -248,9 +261,13 @@ class CallSession {
   DateTime? _connectedAt;
   final List<RTCIceCandidate> _pendingIce = [];
   final List<Map<String, dynamic>> _outIce = [];
-  Timer? _tick, _ring, _timeout, _resend, _conn;
+  Timer? _tick, _ring, _timeout, _resend, _conn, _stats, _lost, _slowT;
   String? err;
   Map<String, dynamic>? _inviteMsg;
+  // নেটওয়ার্ক অবস্থা: ok | slow | weak | reconnecting
+  final net = ValueNotifier<String>('ok');
+  bool noAnswer = false;
+  int _lastRecv = -1, _lastLost = 0, _stall = 0, _bad = 0;
 
   CallSession(
       {required this.callId,
@@ -269,6 +286,10 @@ class CallSession {
   void _startConnTimer() {
     _conn?.cancel();
     _conn = Timer(const Duration(seconds: 30), _iceFailed);
+    _slowT?.cancel();
+    _slowT = Timer(const Duration(seconds: 8), () {
+      if (!_closed && _connectedAt == null && state.value == 'connecting') net.value = 'slow';
+    });
   }
 
   /// কানেক্ট না হলে চিরকাল "Connecting" না দেখিয়ে কারণসহ কল বন্ধ করো
@@ -374,8 +395,11 @@ class CallSession {
     pc.onConnectionState = (s) {
       if (s == RTCPeerConnectionState.RTCPeerConnectionStateConnected) {
         _onConnected();
+        _recovered();
       } else if (s == RTCPeerConnectionState.RTCPeerConnectionStateFailed) {
-        _iceFailed();
+        _connectedAt != null ? _dropped() : _iceFailed();
+      } else if (s == RTCPeerConnectionState.RTCPeerConnectionStateDisconnected) {
+        _dropped();
       }
     };
     // কিছু ডিভাইসে onConnectionState ঠিকমতো আসে না, তাই ICE স্টেটও দেখো
@@ -383,8 +407,11 @@ class CallSession {
       if (s == RTCIceConnectionState.RTCIceConnectionStateConnected ||
           s == RTCIceConnectionState.RTCIceConnectionStateCompleted) {
         _onConnected();
+        _recovered();
       } else if (s == RTCIceConnectionState.RTCIceConnectionStateFailed) {
-        _iceFailed();
+        _connectedAt != null ? _dropped() : _iceFailed();
+      } else if (s == RTCIceConnectionState.RTCIceConnectionStateDisconnected) {
+        _dropped();
       }
     };
   }
@@ -424,7 +451,10 @@ class CallSession {
         if (state.value == 'calling' && _inviteMsg != null) _send(_inviteMsg!);
       });
       _timeout = Timer(const Duration(seconds: 45), () {
-        if (state.value == 'calling' || state.value == 'ringing') end();
+        if (state.value == 'calling' || state.value == 'ringing') {
+          noAnswer = true;
+          end();
+        }
       });
     } catch (e) {
       err = '$e';
@@ -496,6 +526,74 @@ class CallSession {
     _conn?.cancel();
     _stopRing();
     _tick = Timer.periodic(const Duration(seconds: 1), (_) => seconds.value++);
+    _slowT?.cancel();
+    net.value = 'ok';
+    _startStats();
+  }
+
+  /// কল চলার সময় নেটওয়ার্ক গেলে: Reconnecting দেখাও, ২৫ সেকেন্ডে না ফিরলে কল শেষ
+  void _dropped() {
+    if (_closed || _connectedAt == null) return;
+    net.value = 'reconnecting';
+    _lost ??= Timer(const Duration(seconds: 25), () {
+      if (_closed || net.value != 'reconnecting') return;
+      _send({'type': 'end'});
+      _finish('lost');
+    });
+  }
+
+  void _recovered() {
+    _lost?.cancel();
+    _lost = null;
+    _stall = 0;
+    _bad = 0;
+    _lastRecv = -1;
+    if (net.value == 'reconnecting') net.value = 'ok';
+  }
+
+  void _startStats() {
+    _stats?.cancel();
+    _stats = Timer.periodic(const Duration(seconds: 3), (_) => _pollStats());
+  }
+
+  /// প্রতি ৩ সেকেন্ডে দেখো: RTT বেশি / প্যাকেট লস বেশি (Slow), বা অন্যপাশের অডিও আসাই বন্ধ (Weak)
+  Future<void> _pollStats() async {
+    final pc = _pc;
+    if (pc == null || _closed || _connectedAt == null || net.value == 'reconnecting') return;
+    try {
+      final reports = await pc.getStats();
+      double rtt = 0;
+      int recv = -1, lost = 0;
+      for (final r in reports) {
+        final v = r.values;
+        if (r.type == 'candidate-pair' && ('${v['state']}' == 'succeeded' || '${v['nominated']}' == 'true')) {
+          final x = double.tryParse('${v['currentRoundTripTime']}');
+          if (x != null && x > rtt) rtt = x;
+        } else if (r.type == 'inbound-rtp' && '${v['kind'] ?? v['mediaType']}' == 'audio') {
+          recv = int.tryParse('${v['packetsReceived']}') ?? recv;
+          lost = int.tryParse('${v['packetsLost']}') ?? lost;
+        }
+      }
+      if (recv < 0) return;
+      final first = _lastRecv < 0;
+      final dRecv = recv - _lastRecv;
+      final dLost = lost - _lastLost;
+      _lastRecv = recv;
+      _lastLost = lost;
+      if (first) return;
+      _stall = dRecv <= 0 ? _stall + 1 : 0;
+      final total = dRecv + (dLost > 0 ? dLost : 0);
+      final loss = (total > 0 && dLost > 0) ? dLost / total : 0.0;
+      _bad = (rtt > 0.6 || loss > 0.08) ? _bad + 1 : 0;
+      if (net.value == 'reconnecting') return;
+      if (_stall >= 3) {
+        net.value = 'weak';
+      } else if (_bad >= 2) {
+        net.value = 'slow';
+      } else {
+        net.value = 'ok';
+      }
+    } catch (_) {}
   }
 
   // ---------- কন্ট্রোল ----------
@@ -548,6 +646,9 @@ class CallSession {
     _tick?.cancel();
     _resend?.cancel();
     _conn?.cancel();
+    _stats?.cancel();
+    _lost?.cancel();
+    _slowT?.cancel();
     _stopRing();
     try {
       for (final t in local.value?.getTracks() ?? <MediaStreamTrack>[]) {
@@ -612,7 +713,7 @@ class _CallPageState extends State<CallPage> with SingleTickerProviderStateMixin
   }
 
   void _onState() {
-    const done = ['ended', 'cancelled', 'declined', 'busy', 'failed'];
+    const done = ['ended', 'cancelled', 'declined', 'busy', 'failed', 'lost'];
     if (done.contains(s.state.value)) {
       Future.delayed(const Duration(milliseconds: 1200), () {
         if (mounted && Navigator.canPop(context)) Navigator.pop(context);
@@ -646,16 +747,27 @@ class _CallPageState extends State<CallPage> with SingleTickerProviderStateMixin
       case 'incoming':
         return s.video ? t('ইনকামিং ভিডিও কল', 'Incoming video call') : t('ইনকামিং ভয়েস কল', 'Incoming voice call');
       case 'connecting':
-        return t('কানেক্ট হচ্ছে...', 'Connecting...');
+        return s.net.value == 'slow' ? 'Slow network, still connecting...' : t('কানেক্ট হচ্ছে...', 'Connecting...');
       case 'connected':
-        return _fmt(s.seconds.value);
+        final n = netLabel(s.net.value);
+        return n.isEmpty ? _fmt(s.seconds.value) : '${_fmt(s.seconds.value)} • $n';
       case 'busy':
-        return t('ব্যস্ত আছে', 'Busy');
+        return 'In another call';
+      case 'lost':
+        return 'Connection lost';
+      case 'cancelled':
+        return s.noAnswer ? 'No answer' : t('কল শেষ', 'Call ended');
       case 'declined':
         return t('কল কাটা হয়েছে', 'Call declined');
       default:
         return t('কল শেষ', 'Call ended');
     }
+  }
+
+  Color _statusColor() {
+    if (s.state.value == 'lost' || s.state.value == 'failed' || s.net.value == 'reconnecting') return Colors.redAccent;
+    if (s.net.value == 'slow' || s.net.value == 'weak' || s.state.value == 'busy') return Colors.orangeAccent;
+    return Colors.white70;
   }
 
   Widget _inIcon(IconData icon, String label, VoidCallback onTap, Color c, double size) => Column(mainAxisSize: MainAxisSize.min, children: [
@@ -766,7 +878,7 @@ class _CallPageState extends State<CallPage> with SingleTickerProviderStateMixin
       child: Scaffold(
         backgroundColor: const Color(0xFF0B141A),
         body: AnimatedBuilder(
-          animation: Listenable.merge([s.state, s.remote, s.local, s.muted, s.camOff, s.speaker, s.seconds, onlineUsers]),
+          animation: Listenable.merge([s.state, s.remote, s.local, s.muted, s.camOff, s.speaker, s.seconds, s.net, onlineUsers]),
           builder: (context, _) {
             final showRemote = s.video && s.remote.value != null && s.state.value == 'connected';
             final incoming = s.state.value == 'incoming';
@@ -783,7 +895,7 @@ class _CallPageState extends State<CallPage> with SingleTickerProviderStateMixin
                     m.Text(s.peerName,
                         style: const TextStyle(color: Colors.white, fontSize: 26, fontWeight: FontWeight.w700)),
                     const SizedBox(height: 8),
-                    m.Text(_status(), style: const TextStyle(color: Colors.white70, fontSize: 16)),
+                    m.Text(_status(), style: TextStyle(color: _statusColor(), fontSize: 16)),
                   ]),
                 ),
               if (showRemote)
@@ -795,7 +907,7 @@ class _CallPageState extends State<CallPage> with SingleTickerProviderStateMixin
                       child: Column(mainAxisSize: MainAxisSize.min, children: [
                         m.Text(s.peerName,
                             style: const TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.w700)),
-                        m.Text(_status(), style: const TextStyle(color: Colors.white70)),
+                        m.Text(_status(), style: TextStyle(color: _statusColor())),
                       ]),
                     ),
                   ),

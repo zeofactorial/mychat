@@ -47,6 +47,7 @@ class Backup {
     if (a == null) {
       if (!interactive) throw 'Google অ্যাকাউন্ট যুক্ত নেই';
       a = await _gs.signIn();
+      if (a != null) await _saveEmail(a.email);
     }
     if (a == null) throw 'Google sign-in বাতিল হয়েছে';
     return a.authHeaders;
@@ -57,7 +58,61 @@ class Backup {
     var a = _gs.currentUser ?? await _gs.signInSilently();
     a ??= await _gs.signIn();
     if (a == null) throw 'Google sign-in বাতিল হয়েছে';
+    await _saveEmail(a.email);
     return a.email;
+  }
+
+  // ---------- ব্যাকআপ Gmail বাছাই ----------
+  /// এই MyChat অ্যাকাউন্টের নির্বাচিত ব্যাকআপ Gmail: আগে ফোন থেকে, না থাকলে অ্যাকাউন্টের তথ্য থেকে
+  /// (ফোন বদলালেও যেন একই Gmail আগে থেকে বাছা থাকে)
+  static Future<String?> savedEmail() async {
+    final p = await SharedPreferences.getInstance();
+    final u = _sb.auth.currentUser;
+    final k = 'backup_email_${u?.id}';
+    final local = p.getString(k);
+    if (local != null && local.isNotEmpty) return local;
+    final meta = u?.userMetadata?['backup_email'];
+    if (meta is String && meta.isNotEmpty) {
+      await p.setString(k, meta);
+      return meta;
+    }
+    return null;
+  }
+
+  static Future<void> _saveEmail(String e) async {
+    final p = await SharedPreferences.getInstance();
+    await p.setString('backup_email_${_sb.auth.currentUser?.id}', e);
+    try {
+      await _sb.auth.updateUser(UserAttributes(data: {'backup_email': e}));
+    } catch (_) {}
+  }
+
+  /// Gmail বাছাই: Google-এর অ্যাকাউন্ট তালিকা দেখায়। বাছা ইমেইল সেভ হয়।
+  static Future<String> chooseAccount() async {
+    try {
+      await _gs.signOut();
+    } catch (_) {}
+    final a = await _gs.signIn();
+    if (a == null) throw t('Google sign-in বাতিল হয়েছে', 'Google sign-in was cancelled');
+    await _saveEmail(a.email);
+    return a.email;
+  }
+
+  /// সেভ করা Gmail-এই সাইন-ইন আছে কি না দেখো। না থাকলে তালিকা দেখাও; ভুল Gmail বাছলে এরর।
+  static Future<void> useSaved(String email) async {
+    var a = _gs.currentUser ?? await _gs.signInSilently();
+    if (a != null && a.email.toLowerCase() != email.toLowerCase()) {
+      await _gs.signOut();
+      a = null;
+    }
+    if (a == null) {
+      a = await _gs.signIn();
+      if (a == null) throw t('Google sign-in বাতিল হয়েছে', 'Google sign-in was cancelled');
+      if (a.email.toLowerCase() != email.toLowerCase()) {
+        await _gs.signOut();
+        throw t('দয়া করে $email বাছো', 'Please choose $email');
+      }
+    }
   }
 
   static Map<String, dynamic>? _cached;
