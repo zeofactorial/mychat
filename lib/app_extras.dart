@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'package:http/http.dart' as http;
 
 import 'package:flutter/material.dart' hide Text;
 import 'package:flutter/material.dart' as m show Text;
@@ -177,21 +178,67 @@ class _VideoPlayerPageState extends State<VideoPlayerPage> {
 }
 
 // ---------------- APK শেয়ার ----------------
+const _apkUrl = 'https://github.com/zeofactorial/mychat/releases/download/latest/app-arm64-v8a-release.apk';
+
+/// সঠিক APK শেয়ার: আগে GitHub Release-এর (CI-তে বানানো, ইনস্টলযোগ্য) ফাইল নামিয়ে শেয়ার করে।
+/// ইন্টারনেট/রিলিজ না থাকলে এই ফোনে ইনস্টল থাকা APK-র কপি পাঠায়।
 Future<void> shareApk(BuildContext context) async {
   final msg = ScaffoldMessenger.of(context);
-  try {
-    String? src;
+  final dir = await getTemporaryDirectory();
+  final dst = '${dir.path}/MyChat.apk';
+  bool validApk(File f) {
     try {
-      src = await const MethodChannel('mychat/app').invokeMethod<String>('apkPath');
-    } catch (_) {}
-    if (src == null) {
-      final maps = await File('/proc/self/maps').readAsString();
-      src = RegExp(r'(/data/app/[^\s]*?base\.apk)').firstMatch(maps)?.group(1);
+      if (!f.existsSync() || f.lengthSync() < 5 * 1024 * 1024) return false;
+      final raf = f.openSync();
+      final head = raf.readSync(4);
+      raf.closeSync();
+      return head.length == 4 && head[0] == 0x50 && head[1] == 0x4B; // "PK"
+    } catch (_) {
+      return false;
     }
-    if (src == null) throw 'APK file not found';
-    final dir = await getTemporaryDirectory();
-    final dst = '${dir.path}/MyChat.apk';
-    await File(src).copy(dst);
+  }
+
+  var ok = false;
+  try {
+    msg.showSnackBar(SnackBar(content: m.Text(t('APK তৈরি হচ্ছে...', 'Preparing APK...'))));
+    final client = http.Client();
+    try {
+      final resp = await client.send(http.Request('GET', Uri.parse(_apkUrl)));
+      if (resp.statusCode == 200) {
+        final sink = File(dst).openWrite();
+        await resp.stream.pipe(sink);
+        final f = File(dst);
+        ok = validApk(f) && (resp.contentLength == null || f.lengthSync() == resp.contentLength);
+      }
+    } finally {
+      client.close();
+    }
+  } catch (_) {}
+  if (!ok) {
+    try {
+      String? src;
+      try {
+        src = await const MethodChannel('mychat/app').invokeMethod<String>('apkPath');
+      } catch (_) {}
+      if (src == null) {
+        final maps = await File('/proc/self/maps').readAsString();
+        src = RegExp(r'(/data/app/[^\s]*?base\.apk)').firstMatch(maps)?.group(1);
+      }
+      if (src == null) throw 'APK file not found';
+      await File(src).copy(dst);
+      ok = validApk(File(dst));
+    } catch (e) {
+      msg.hideCurrentSnackBar();
+      msg.showSnackBar(SnackBar(content: m.Text(t('APK শেয়ার করা যায়নি: $e', 'Could not share APK: $e'))));
+      return;
+    }
+  }
+  msg.hideCurrentSnackBar();
+  if (!ok) {
+    msg.showSnackBar(SnackBar(content: m.Text(t('APK ফাইল ঠিক নেই', 'APK file is not valid'))));
+    return;
+  }
+  try {
     await Share.shareXFiles([XFile(dst, mimeType: 'application/vnd.android.package-archive', name: 'MyChat.apk')],
         text: 'MyChat');
   } catch (e) {
