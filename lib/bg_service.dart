@@ -37,12 +37,13 @@ Future<void> configureBgService() async {
 
 Future<bool> bgOnlinePref() async {
   final p = await SharedPreferences.getInstance();
-  return p.getBool('bg_online') ?? true;
+  // ডিফল্ট বন্ধ: "MyChat Online" স্থায়ী নোটিফিকেশন আর আসবে না (নতুন key, যাতে আগের চালু থাকা মানও বদলে যায়)
+  return p.getBool('bg_online_v2') ?? false;
 }
 
 Future<void> setBgOnline(bool on) async {
   final p = await SharedPreferences.getInstance();
-  await p.setBool('bg_online', on);
+  await p.setBool('bg_online_v2', on);
   try {
     final s = FlutterBackgroundService();
     if (on) {
@@ -54,7 +55,12 @@ Future<void> setBgOnline(bool on) async {
 }
 
 Future<void> startBgIfEnabled() async {
-  if (await bgOnlinePref()) await setBgOnline(true);
+  if (await bgOnlinePref()) {
+    await setBgOnline(true);
+  } else {
+    // আগের ভার্সন থেকে সার্ভিস চালু থাকলে বন্ধ করে নোটিফিকেশন সরাও
+    await stopBgOnline();
+  }
 }
 
 // অ্যাপ সামনে আছে কি না, সার্ভিসকে জানানো (সামনে থাকলে কলের নোটিফিকেশন দেখাবে না)
