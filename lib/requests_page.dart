@@ -1,5 +1,7 @@
 import 'app_extras.dart' show ActivityList;
 import 'user_profile_page.dart' show UserProfilePage;
+import 'mint_ui.dart';
+import 'themes.dart' show curColor;
 import 'package:flutter/material.dart' hide Text;
 import 'package:flutter/material.dart' as m show Text;
 
@@ -90,7 +92,12 @@ class _RequestsPageState extends State<RequestsPage> {
 
   Widget _empty(String s) => ListView(
         physics: const AlwaysScrollableScrollPhysics(),
-        children: [Padding(padding: const EdgeInsets.all(32), child: Center(child: m.Text(s)))],
+        children: [
+          EmptyArt(
+              icon: Icons.notifications_active_rounded,
+              title: s,
+              subtitle: t('সব দেখা শেষ!', "You're all caught up!"))
+        ],
       );
 
   Widget _receivedTab() {
@@ -176,7 +183,14 @@ class _RequestsPageState extends State<RequestsPage> {
         child: Scaffold(
           appBar: AppBar(
             title: m.Text(t('নোটিফিকেশন', 'Notifications')),
-            bottom: TabBar(tabs: [
+            bottom: TabBar(
+                indicatorSize: TabBarIndicatorSize.tab,
+                dividerColor: Colors.transparent,
+                indicatorPadding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
+                indicator: BoxDecoration(color: curColor.c1, borderRadius: BorderRadius.circular(24)),
+                labelColor: Colors.white,
+                unselectedLabelColor: Theme.of(context).hintColor,
+                tabs: [
               Tab(
                 child: Row(mainAxisSize: MainAxisSize.min, children: [
                   m.Text(t('আসা রিকোয়েস্ট', 'Received')),

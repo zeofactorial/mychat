@@ -13,6 +13,8 @@ import 'i18n.dart';
 import 'main.dart';
 import 'settings_page.dart' show mimeOf;
 import 'user_profile_page.dart';
+import 'mint_ui.dart';
+import 'themes.dart';
 import 'widgets.dart';
 
 // ---------------- পোস্টে রিঅ্যাক্ট/কমেন্ট হলে মালিকের নোটিফিকেশন ----------------
@@ -202,48 +204,77 @@ class AppDrawer extends StatelessWidget {
   final VoidCallback onSettings;
   const AppDrawer({super.key, required this.onSettings});
 
+  Widget _item(BuildContext context, IconData icon, String label, VoidCallback onTap) {
+    final c = curColor.c1;
+    return ListTile(
+      contentPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 2),
+      leading: Container(
+        width: 42,
+        height: 42,
+        decoration: BoxDecoration(color: c.withAlpha(30), borderRadius: BorderRadius.circular(14)),
+        child: Icon(icon, color: c),
+      ),
+      title: m.Text(label, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 16)),
+      trailing: const Icon(Icons.chevron_right),
+      onTap: () {
+        Navigator.pop(context);
+        onTap();
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    final a = curColor;
     return Drawer(
-      child: SafeArea(
-        child: ListView(children: [
-          ListTile(
-            contentPadding: const EdgeInsets.fromLTRB(16, 14, 16, 8),
-            leading: Avatar(nameOf(myId), uid: myId, radius: 26, profile: false),
-            title: m.Text(nameOf(myId), style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 18)),
-            subtitle: m.Text(t('আমার প্রোফাইল', 'My profile')),
-            onTap: () {
-              Navigator.pop(context);
-              Navigator.push(context, MaterialPageRoute(builder: (_) => UserProfilePage(uid: myId)));
-            },
-          ),
-          const Divider(),
-          ListTile(
-            leading: const Icon(Icons.android),
-            title: m.Text(t('APK ফাইল শেয়ার করো', 'Share APK file')),
-            onTap: () {
-              Navigator.pop(context);
-              shareApk(context);
-            },
-          ),
-          ListTile(
-            leading: const Icon(Icons.settings_outlined),
-            title: m.Text(t('সেটিংস', 'Settings')),
-            onTap: () {
-              Navigator.pop(context);
-              onSettings();
-            },
-          ),
-          ListTile(
-            leading: const Icon(Icons.info_outline),
-            title: m.Text(t('MyChat সম্পর্কে', 'About MyChat')),
-            onTap: () {
-              Navigator.pop(context);
-              showAboutDialog(context: context, applicationName: 'MyChat', applicationVersion: '2.0.0');
-            },
-          ),
-        ]),
-      ),
+      child: Stack(children: [
+        const Positioned.fill(child: MintBg()),
+        SafeArea(
+          child: Column(children: [
+            InkWell(
+              borderRadius: BorderRadius.circular(28),
+              onTap: () {
+                Navigator.pop(context);
+                Navigator.push(context, MaterialPageRoute(builder: (_) => UserProfilePage(uid: myId)));
+              },
+              child: Container(
+                margin: const EdgeInsets.fromLTRB(14, 14, 14, 10),
+                padding: const EdgeInsets.all(16),
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(colors: [a.c2.withAlpha(90), a.c1.withAlpha(40)]),
+                  borderRadius: BorderRadius.circular(28),
+                ),
+                child: Row(children: [
+                  Avatar(nameOf(myId), uid: myId, radius: 28, profile: false),
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      m.Text(nameOf(myId),
+                          maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 19)),
+                      m.Text('${t('আমার প্রোফাইল', 'My profile')}  ›'),
+                    ]),
+                  ),
+                ]),
+              ),
+            ),
+            _item(context, Icons.send_rounded, t('APK ফাইল শেয়ার করো', 'Share APK file'), () => shareApk(context)),
+            _item(context, Icons.settings_rounded, t('সেটিংস', 'Settings'), onSettings),
+            _item(context, Icons.info_outline_rounded, t('MyChat সম্পর্কে', 'About MyChat'),
+                () => showAboutDialog(context: context, applicationName: 'MyChat', applicationVersion: '2.0.0')),
+            const Spacer(),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(22, 0, 22, 26),
+              child: Row(children: [
+                Icon(Icons.eco_rounded, size: 52, color: a.c1),
+                const SizedBox(width: 12),
+                Expanded(
+                    child: m.Text(t('MyChat-এর সাথে যুক্ত থাকো ♡', 'Stay connected with MyChat ♡'),
+                        style: TextStyle(color: a.c1, fontWeight: FontWeight.w600))),
+              ]),
+            ),
+          ]),
+        ),
+      ]),
     );
   }
 }

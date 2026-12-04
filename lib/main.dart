@@ -16,6 +16,7 @@ import 'bg_service.dart';
 import 'call_service.dart';
 import 'chat_page.dart';
 import 'backup.dart';
+import 'mint_ui.dart';
 import 'backup_flow.dart';
 import 'official.dart';
 import 'backup_setup.dart';
@@ -1297,11 +1298,18 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         return Container(
           margin: const EdgeInsets.fromLTRB(16, 14, 16, 0),
           padding: const EdgeInsets.all(14),
-          decoration: BoxDecoration(color: softPrimary(context), borderRadius: BorderRadius.circular(18)),
+          decoration: BoxDecoration(
+              gradient: LinearGradient(colors: [softPrimary(context), softPrimary(context).withAlpha(120)]),
+              borderRadius: BorderRadius.circular(26)),
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             InkWell(
               onTap: others.isEmpty ? null : () => _onlineSheet(others),
               child: Row(children: [
+                Container(
+                    width: 11,
+                    height: 11,
+                    margin: const EdgeInsets.only(right: 8),
+                    decoration: const BoxDecoration(color: Color(0xFF22C55E), shape: BoxShape.circle)),
                 Expanded(
                   child: m.Text('${t('এখন অনলাইনে', 'Online Now')} • ${others.length}',
                       style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
@@ -1386,8 +1394,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             ),
           ]),
           const BackupBar(),
+          const WelcomeCard(),
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
             child: TextField(
               onChanged: (v) => setState(() => _q = v),
               decoration: InputDecoration(
@@ -1396,7 +1405,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 filled: true,
                 fillColor: cardBg(context),
                 contentPadding: const EdgeInsets.symmetric(vertical: 14),
-                border: OutlineInputBorder(borderRadius: BorderRadius.circular(18), borderSide: BorderSide.none),
+                border: OutlineInputBorder(borderRadius: BorderRadius.circular(30), borderSide: BorderSide.none),
               ),
             ),
           ),
@@ -1408,14 +1417,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           ],
           _sectionHeader(Icons.access_time, t('সাম্প্রতিক চ্যাট', 'Recent Chats')),
           if (recent.isEmpty)
-            Padding(
-              padding: const EdgeInsets.all(24),
-              child: m.Text(
-                  t('এখনো কোনো চ্যাট নেই।\nসার্চ আইকনে ইউজারনেম লিখে চ্যাট শুরু করো, অথবা অনলাইনে থাকা কারো ছবিতে চাপো।',
-                      'No chats yet.\nSearch a username, or tap someone who is online.'),
-                  textAlign: TextAlign.center,
-                  style: TextStyle(color: Theme.of(context).hintColor)),
-            )
+            EmptyArt(
+                icon: Icons.chat_bubble_rounded,
+                title: t('এখনো কোনো চ্যাট নেই', 'No chats yet'),
+                subtitle: t('ইউজারনেম সার্চ করো, অথবা অনলাইনে থাকা কারো ছবিতে চাপো।',
+                    'Search a username, or tap someone who is online.'))
           else
             for (final c in recent) _tile(c),
         ],
@@ -1458,14 +1464,16 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         child: Scaffold(
         key: _scaffoldKey,
         drawer: AppDrawer(onSettings: () => setState(() => _tab = 3)),
-        body: SafeArea(
+        body: Stack(children: [
+          const Positioned.fill(child: MintBg()),
+          SafeArea(
           child: IndexedStack(index: _tab, children: [
             _loading ? const Center(child: CircularProgressIndicator()) : _chatsTab(visible),
             _groupsTab(visible),
             const StatusTab(),
             const SettingsHub(),
           ]),
-        ),
+        )]),
         floatingActionButton: _tab == 0
             ? FloatingActionButton(onPressed: _search, child: const Icon(Icons.edit))
             : _tab == 1

@@ -244,6 +244,23 @@ class _UserProfilePageState extends State<UserProfilePage> {
     if (mounted) setState(() => _sending = false);
   }
 
+  /// রিকোয়েস্ট পেন্ডিং থাকলেও মেসেজের অপশন: চ্যাট খোলার চেষ্টা করে, আটকে গেলে কারণ জানায়
+  Future<void> _openChat() async {
+    setState(() => _sending = true);
+    try {
+      final cid = (await supabase.rpc('get_or_create_dm', params: {'other': widget.uid})).toString();
+      if (mounted) {
+        Navigator.push(
+            context,
+            MaterialPageRoute(
+                builder: (_) => ChatPage(conversationId: cid, title: nameOf(widget.uid), isGroup: false, otherId: widget.uid)));
+      }
+    } catch (_) {
+      _snack(context, t('সে রিকোয়েস্ট গ্রহণ করলে মেসেজ করতে পারবে', 'You can message once they accept your request'));
+    }
+    if (mounted) setState(() => _sending = false);
+  }
+
   Future<void> _checkConn() async {
     if (widget.uid == myId) return;
     try {
@@ -379,18 +396,21 @@ class _UserProfilePageState extends State<UserProfilePage> {
                     label: m.Text(t('সার্কেলে যোগ করো', 'Add to Circle'))),
                 const SizedBox(width: 10),
               ],
+              if (!_connected && (_reqState == 'sent' || _reqState == 'pending')) ...[
+                FilledButton.tonalIcon(
+                    onPressed: null,
+                    icon: const Icon(Icons.hourglass_top),
+                    label: m.Text(_circled ? t('সার্কেল রিকোয়েস্ট', 'Circle requested') : t('রিকোয়েস্ট করা হয়েছে', 'Requested'))),
+                const SizedBox(width: 10),
+              ],
               FilledButton.icon(
-                onPressed: (_sending || (!_connected && (_reqState == 'sent' || _reqState == 'pending'))) ? null : _message,
-                icon: Icon(_connected
-                    ? Icons.chat_bubble_outline
-                    : (_reqState == 'sent' || _reqState == 'pending')
-                        ? Icons.hourglass_top
-                        : Icons.mark_chat_unread_outlined),
-                label: m.Text(_connected
-                    ? t('মেসেজ', 'Message')
-                    : (_reqState == 'sent' || _reqState == 'pending')
-                        ? (_circled ? t('সার্কেল রিকোয়েস্ট করা হয়েছে', 'Circle requested') : t('রিকোয়েস্ট করা হয়েছে', 'Requested'))
-                        : t('মেসেজ রিকোয়েস্ট', 'Message request')),
+                onPressed: _sending
+                    ? null
+                    : (!_connected && (_reqState == 'sent' || _reqState == 'pending'))
+                        ? _openChat
+                        : _message,
+                icon: Icon(_connected || _reqState != null ? Icons.chat_bubble_outline : Icons.mark_chat_unread_outlined),
+                label: m.Text(_connected || _reqState != null ? t('মেসেজ', 'Message') : t('মেসেজ রিকোয়েস্ট', 'Message request')),
               ),
             ]),
           ],
