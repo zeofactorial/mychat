@@ -15,6 +15,7 @@ import 'call_service.dart';
 import 'chat_page.dart';
 import 'backup.dart';
 import 'backup_flow.dart';
+import 'official.dart';
 import 'backup_setup.dart';
 import 'config.dart';
 import 'i18n.dart';
@@ -270,6 +271,7 @@ Future<void> doLogout() async {
     }
   } catch (_) {}
   await Backup.reset();
+  await Official.stop();
   await supabase.auth.signOut();
 }
 
@@ -691,6 +693,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     _watchMessages();
     _watchRequests();
     CallService.I.start();
+    Official.init();
     await _loadConvs();
     _touchSeen();
     startBgIfEnabled();
@@ -1156,6 +1159,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             ),
           ),
           _onlineCard(),
+          if (q.isEmpty || 'mychat'.contains(q)) const OfficialTile(),
           if (pinned.isNotEmpty) ...[
             _sectionHeader(Icons.push_pin, t('পিন করা চ্যাট', 'Pinned Chats')),
             for (final c in pinned) _tile(c),
