@@ -1,43 +1,143 @@
 import 'package:flutter/material.dart' hide Text;
 import 'package:flutter/material.dart' as m show Text;
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'backup.dart';
 import 'i18n.dart';
 import 'main.dart';
 
-/// চ্যাট ট্যাবের ওপরের Backup / Restore বার
-class BackupBar extends StatelessWidget {
+/// চ্যাট ট্যাবের ওপরের বার: অবস্থা বুঝে একটাই বাটন
+///  • আগের ব্যাকআপ পাওয়া গেলে শুধু "Restore found (X MB)"
+///  • নতুন আইডি হলে শুধু "Backup" (জরুরি বলে লেখা সহ)
+///  • একবার ব্যাকআপ/রেস্টোর হয়ে গেলে ছোট "Backup" বাটন
+class BackupBar extends StatefulWidget {
   const BackupBar({super.key});
 
   @override
-  Widget build(BuildContext context) {
+  State<BackupBar> createState() => _BackupBarState();
+}
+
+String _mb(int b) => b >= 10 * 1048576 ? '${(b / 1048576).toStringAsFixed(1)} MB' : '${(b / 1048576).toStringAsFixed(2)} MB';
+
+Future<void> markBackupDone() async {
+  final p = await SharedPreferences.getInstance();
+  await p.setBool('backup_done_$myId', true);
+}
+
+class _BackupBarState extends State<BackupBar> {
+  String _s = 'loading'; // loading | found | signin | none | done
+  int _bytes = 0;
+  String? _email;
+  int? _last;
+
+  @override
+  void initState() {
+    super.initState();
+    _check();
+  }
+
+  Future<void> _check() async {
+    final p = await SharedPreferences.getInstance();
+    if (p.getBool('backup_done_$myId') == true) {
+      if (mounted) setState(() {
+        _s = 'done';
+        _last = p.getInt('last_backup');
+      });
+      return;
+    }
+    final r = await Backup.probe();
+    if (!mounted) return;
+    setState(() {
+      _s = r['state'] as String;
+      _bytes = (r['bytes'] as int?) ?? 0;
+      _email = r['email'] as String?;
+    });
+  }
+
+  Future<void> _open(bool restore) async {
+    final ok = await showBackupSheet(context, restore: restore);
+    if (ok == true) _check();
+  }
+
+  Widget _card(BuildContext context, {required IconData icon, required String title, String? sub, required String button, required VoidCallback onTap, bool warn = false}) {
+    final cs = Theme.of(context).colorScheme;
+    final bg = warn ? cs.tertiaryContainer : cs.primaryContainer;
+    final fg = warn ? cs.onTertiaryContainer : cs.onPrimaryContainer;
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-      child: Row(children: [
-        Expanded(
-          child: FilledButton.tonalIcon(
-            onPressed: () => showBackupSheet(context, restore: false),
-            icon: const Icon(Icons.cloud_upload_outlined),
-            label: m.Text(t('ব্যাকআপ', 'Backup')),
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(14, 12, 12, 12),
+        decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(16)),
+        child: Row(children: [
+          Icon(icon, color: fg),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              m.Text(title, style: TextStyle(fontWeight: FontWeight.w700, color: fg)),
+              if (sub != null) m.Text(sub, style: TextStyle(fontSize: 12, color: fg.withAlpha(190))),
+            ]),
           ),
-        ),
-        const SizedBox(width: 10),
-        Expanded(
-          child: OutlinedButton.icon(
-            onPressed: () => showBackupSheet(context, restore: true),
-            icon: const Icon(Icons.cloud_download_outlined),
-            label: m.Text(t('রেস্টোর', 'Restore')),
-          ),
-        ),
-      ]),
+          const SizedBox(width: 8),
+          FilledButton(onPressed: onTap, child: m.Text(button)),
+        ]),
+      ),
     );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    switch (_s) {
+      case 'found':
+        return _card(context,
+            icon: Icons.cloud_download_outlined,
+            title: t('রেস্টোর পাওয়া গেছে (${_mb(_bytes)})', 'Restore found (${_mb(_bytes)})'),
+            sub: _email,
+            button: t('রেস্টোর', 'Restore'),
+            onTap: () => _open(true));
+      case 'signin':
+        return _card(context,
+            icon: Icons.cloud_download_outlined,
+            title: t('আগের ব্যাকআপ ফেরত আনো', 'Restore your previous backup'),
+            sub: _email,
+            button: t('রেস্টোর', 'Restore'),
+            onTap: () => _open(true));
+      case 'none':
+        return _card(context,
+            icon: Icons.backup_outlined,
+            title: t('ব্যাকআপ করা জরুরি', 'Backup is required'),
+            sub: t('না করলে ফোন বদলালে বা অ্যাপ মুছলে চ্যাট ফেরত পাবে না', "Without it you can't get your chats back after changing phone or reinstalling"),
+            button: t('ব্যাকআপ', 'Backup'),
+            warn: true,
+            onTap: () => _open(false));
+      case 'done':
+        return Padding(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+          child: Row(children: [
+            Expanded(
+              child: m.Text(
+                _last == null
+                    ? t('ব্যাকআপ চালু আছে', 'Backup is on')
+                    : '${t('শেষ ব্যাকআপ', 'Last backup')}: ${DateTime.fromMillisecondsSinceEpoch(_last!).toString().substring(0, 16)}',
+                style: TextStyle(fontSize: 12, color: Theme.of(context).hintColor),
+              ),
+            ),
+            TextButton.icon(
+              onPressed: () => _open(false),
+              icon: const Icon(Icons.cloud_upload_outlined, size: 18),
+              label: m.Text(t('ব্যাকআপ', 'Backup')),
+            ),
+          ]),
+        );
+      default:
+        return const SizedBox.shrink();
+    }
   }
 }
 
-Future<void> showBackupSheet(BuildContext context, {required bool restore}) async {
+Future<bool?> showBackupSheet(BuildContext context, {required bool restore}) async {
   final email = await Backup.savedEmail();
-  if (!context.mounted) return;
-  await showModalBottomSheet(
+  if (!context.mounted) return null;
+  return showModalBottomSheet<bool>(
     context: context,
     isScrollControlled: true,
     showDragHandle: true,
@@ -87,8 +187,9 @@ class _BackupSheetState extends State<_BackupSheet> {
   }
 
   void _finish(String msg) {
+    markBackupDone();
     final sm = ScaffoldMessenger.of(context);
-    Navigator.pop(context);
+    Navigator.pop(context, true);
     sm.showSnackBar(SnackBar(content: m.Text(msg)));
   }
 

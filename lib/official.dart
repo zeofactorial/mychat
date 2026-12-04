@@ -81,10 +81,8 @@ String _when(dynamic iso) {
   return '${d.day}/${d.month}/${d.year} $hm';
 }
 
-Widget _officialAvatar(double r) => CircleAvatar(
-      radius: r,
-      backgroundColor: const Color(0xFF6C4DFF),
-      child: m.Text('M', style: TextStyle(color: Colors.white, fontWeight: FontWeight.w800, fontSize: r * 0.95)),
+Widget _officialAvatar(double r) => ClipOval(
+      child: Image.asset('assets/icon.png', width: r * 2, height: r * 2, fit: BoxFit.cover),
     );
 
 /// চ্যাট তালিকায় ওপরে পিন করা "MyChat" লাইন

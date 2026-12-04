@@ -1,7 +1,7 @@
 name: mychat
 description: Free online chat app
 publish_to: 'none'
-version: 2.0.0+6
+version: 2.0.0+5
 
 environment:
   sdk: '>=3.0.0 <4.0.0'
@@ -31,3 +31,4 @@ flutter:
   assets:
     - assets/ringtone.wav
     - assets/ringback.wav
+    - assets/icon.png

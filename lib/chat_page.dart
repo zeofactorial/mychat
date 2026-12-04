@@ -228,18 +228,25 @@ class _ChatPageState extends State<ChatPage> {
 
   Future<void> _pick(FileType type, String kind) async {
     try {
-      final res = await FilePicker.platform.pickFiles(type: type, withData: true);
+      // গ্যালারি থেকে একসাথে অনেক ছবি বাছা যাবে
+      final res = await FilePicker.platform.pickFiles(type: type, withData: true, allowMultiple: type == FileType.image);
       if (res == null || res.files.isEmpty) return;
-      final f = res.files.first;
-      final bytes = f.bytes;
-      if (bytes == null) return;
-      if (bytes.length > 25 * 1024 * 1024) {
-        _snack(t('ফাইল ২৫ MB-এর বেশি হতে পারবে না', 'File must be under 25 MB'));
-        return;
+      var files = res.files;
+      if (files.length > 10) {
+        files = files.take(10).toList();
+        _snack(t('একসাথে সর্বোচ্চ ১০টা পাঠানো যাবে', 'You can send up to 10 at once'));
       }
-      var ext = (f.extension ?? 'bin').toLowerCase();
-      if (!RegExp(r'^[a-z0-9]{1,8}$').hasMatch(ext)) ext = 'bin';
-      await _sendMedia(kind: kind, bytes: bytes, name: f.name, ext: ext);
+      for (final f in files) {
+        final bytes = f.bytes;
+        if (bytes == null) continue;
+        if (bytes.length > 25 * 1024 * 1024) {
+          _snack(t('ফাইল ২৫ MB-এর বেশি হতে পারবে না', 'File must be under 25 MB'));
+          continue;
+        }
+        var ext = (f.extension ?? 'bin').toLowerCase();
+        if (!RegExp(r'^[a-z0-9]{1,8}$').hasMatch(ext)) ext = 'bin';
+        await _sendMedia(kind: kind, bytes: bytes, name: f.name, ext: ext);
+      }
     } catch (e) {
       _snack(t('ফাইল বাছাই করা যায়নি: $e', 'Could not pick file: $e'));
     }

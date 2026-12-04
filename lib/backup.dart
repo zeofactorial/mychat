@@ -150,6 +150,38 @@ class Backup {
     return files.isEmpty ? null : files.first['id'] as String;
   }
 
+  /// Drive-এর ফাইলের সাইজ/সময় (ডাউনলোড ছাড়াই)
+  static Future<Map<String, dynamic>?> _remoteInfo(Map<String, String> h) async {
+    for (final n in [_myFile, _name]) {
+      final r = await http.get(
+          Uri.parse(
+              'https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&fields=files(id,name,size,modifiedTime)&q=name%3D%27$n%27'),
+          headers: h);
+      if (r.statusCode != 200) throw 'Drive error ${r.statusCode}';
+      final files = jsonDecode(r.body)['files'] as List;
+      if (files.isNotEmpty) {
+        return {'bytes': int.tryParse('${files.first['size']}') ?? 0, 'modified': files.first['modifiedTime']};
+      }
+    }
+    return null;
+  }
+
+  /// চ্যাট ট্যাবের বারের জন্য: কোনো Google পপআপ ছাড়া ব্যাকআপ আছে কিনা দেখো।
+  /// state: found (bytes সহ) | none | signin (Gmail জানা আছে, কিন্তু নীরবে সাইন-ইন হয়নি)
+  static Future<Map<String, dynamic>> probe() async {
+    final email = await savedEmail();
+    if (email == null) return {'state': 'none'};
+    try {
+      final a = _gs.currentUser ?? await _gs.signInSilently();
+      if (a == null || a.email.toLowerCase() != email.toLowerCase()) return {'state': 'signin', 'email': email};
+      final info = await _remoteInfo(await a.authHeaders);
+      if (info == null) return {'state': 'none', 'email': email};
+      return {'state': 'found', 'email': email, ...info};
+    } catch (_) {
+      return {'state': 'signin', 'email': email};
+    }
+  }
+
   static Future<void> _upload(Map<String, String> h, String data) async {
     final id = await _fileId(h);
     const b = 'mychat_boundary_8f3a';

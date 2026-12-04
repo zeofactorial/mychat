@@ -285,22 +285,6 @@ class _SettingsPageState extends State<SettingsPage> {
               },
             ),
             const Divider(height: 32),
-            m.Text(t('নোটিফিকেশন সাউন্ড', 'Notification sound'),
-                style: Theme.of(context).textTheme.titleMedium),
-            for (final e in soundOptions.entries)
-              ListTile(
-                title: m.Text(tr(e.value.$1)),
-                trailing: _sound == e.key
-                    ? const Icon(Icons.check_circle, color: Colors.teal)
-                    : const Icon(Icons.circle_outlined),
-                onTap: () => _setSound(e.key),
-              ),
-            OutlinedButton.icon(
-              onPressed: _test,
-              icon: const Icon(Icons.volume_up),
-              label: m.Text(t('এই সাউন্ড টেস্ট করো', 'Test this sound')),
-            ),
-            const Divider(height: 32),
             m.Text(t('ব্যাকআপ (Google Drive)', 'Backup (Google Drive)'),
                 style: Theme.of(context).textTheme.titleMedium),
             const SizedBox(height: 4),
