@@ -15,6 +15,7 @@ import 'main.dart';
 import 'settings_page.dart' show mimeOf;
 import 'user_profile_page.dart';
 import 'mint_ui.dart';
+import 'popup_banner.dart' show navKey;
 import 'themes.dart';
 import 'widgets.dart';
 
@@ -180,42 +181,135 @@ class _VideoPlayerPageState extends State<VideoPlayerPage> {
 // ---------------- APK শেয়ার ----------------
 const _apkUrl = 'https://github.com/zeofactorial/mychat/releases/download/latest/app-arm64-v8a-release.apk';
 
-/// সঠিক APK শেয়ার: আগে GitHub Release-এর (CI-তে বানানো, ইনস্টলযোগ্য) ফাইল নামিয়ে শেয়ার করে।
-/// ইন্টারনেট/রিলিজ না থাকলে এই ফোনে ইনস্টল থাকা APK-র কপি পাঠায়।
+String _mb(num b) => (b / 1048576).toStringAsFixed(1);
+
+bool _validApk(File f) {
+  try {
+    if (!f.existsSync() || f.lengthSync() < 5 * 1024 * 1024) return false;
+    final raf = f.openSync();
+    final head = raf.readSync(4);
+    raf.closeSync();
+    return head.length == 4 && head[0] == 0x50 && head[1] == 0x4B; // "PK"
+  } catch (_) {
+    return false;
+  }
+}
+
+/// APK শেয়ার: ১) ডাউনলোড লিংক (দ্রুত, বড় ফাইল পাঠানোর ঝামেলা নেই) ২) APK ফাইল (প্রগ্রেস সহ)
 Future<void> shareApk(BuildContext context) async {
-  final msg = ScaffoldMessenger.of(context);
-  final dir = await getTemporaryDirectory();
-  final dst = '${dir.path}/MyChat.apk';
-  bool validApk(File f) {
-    try {
-      if (!f.existsSync() || f.lengthSync() < 5 * 1024 * 1024) return false;
-      final raf = f.openSync();
-      final head = raf.readSync(4);
-      raf.closeSync();
-      return head.length == 4 && head[0] == 0x50 && head[1] == 0x4B; // "PK"
-    } catch (_) {
-      return false;
+  final ctx = navKey.currentContext ?? context;
+  final choice = await showModalBottomSheet<String>(
+    context: ctx,
+    builder: (c) => SafeArea(
+      child: Column(mainAxisSize: MainAxisSize.min, children: [
+        ListTile(
+          leading: const Icon(Icons.link),
+          title: m.Text(t('ডাউনলোড লিংক পাঠাও (প্রস্তাবিত)', 'Send download link (recommended)')),
+          subtitle: m.Text(t('সাথে সাথে পাঠানো যায়, বড় ফাইল লাগে না', 'Instant, no big file to send')),
+          onTap: () => Navigator.pop(c, 'link'),
+        ),
+        ListTile(
+          leading: const Icon(Icons.android),
+          title: m.Text(t('APK ফাইল পাঠাও', 'Send APK file')),
+          subtitle: m.Text(t('ডাউনলোড হয়ে তারপর শেয়ার হবে', 'Downloads first, then shares')),
+          onTap: () => Navigator.pop(c, 'file'),
+        ),
+      ]),
+    ),
+  );
+  if (choice == null) return;
+  if (choice == 'link') {
+    await Share.share('MyChat ডাউনলোড করো (APK):\n$_apkUrl');
+    return;
+  }
+  await _shareApkFile(navKey.currentContext ?? ctx);
+}
+
+Future<void> _shareApkFile(BuildContext ctx) async {
+  final status = ValueNotifier<String>(t('শুরু হচ্ছে...', 'Starting...'));
+  final prog = ValueNotifier<double?>(null);
+  var cancelled = false, dialogOpen = true;
+  showDialog(
+    context: ctx,
+    barrierDismissible: false,
+    builder: (c) => AlertDialog(
+      title: m.Text(t('APK তৈরি হচ্ছে', 'Preparing APK')),
+      content: ValueListenableBuilder<String>(
+        valueListenable: status,
+        builder: (_, s, __) => Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+          ValueListenableBuilder<double?>(
+              valueListenable: prog, builder: (_, p, __) => LinearProgressIndicator(value: p)),
+          const SizedBox(height: 12),
+          m.Text(s),
+        ]),
+      ),
+      actions: [
+        TextButton(
+            onPressed: () {
+              cancelled = true;
+              dialogOpen = false;
+              Navigator.pop(c);
+            },
+            child: m.Text(t('বাতিল', 'Cancel'))),
+      ],
+    ),
+  );
+  void closeDialog() {
+    if (dialogOpen && ctx.mounted) {
+      dialogOpen = false;
+      Navigator.of(ctx, rootNavigator: true).pop();
     }
   }
 
-  var ok = false;
+  void fail(String e) {
+    closeDialog();
+    if (ctx.mounted) {
+      ScaffoldMessenger.of(ctx).showSnackBar(SnackBar(content: m.Text(t('APK শেয়ার করা যায়নি: $e', 'Could not share APK: $e'))));
+    }
+  }
+
   try {
-    msg.showSnackBar(SnackBar(content: m.Text(t('APK তৈরি হচ্ছে...', 'Preparing APK...'))));
+    final dir = await getTemporaryDirectory();
+    final dst = '${dir.path}/MyChat.apk';
+    final f = File(dst);
+    if (f.existsSync()) f.deleteSync();
+    var ok = false;
+
+    // ১) GitHub Release থেকে CI-তে বানানো APK
+    status.value = t('GitHub থেকে খোঁজা হচ্ছে...', 'Checking GitHub...');
     final client = http.Client();
     try {
-      final resp = await client.send(http.Request('GET', Uri.parse(_apkUrl)));
+      final resp = await client.send(http.Request('GET', Uri.parse(_apkUrl))).timeout(const Duration(seconds: 20));
       if (resp.statusCode == 200) {
-        final sink = File(dst).openWrite();
-        await resp.stream.pipe(sink);
-        final f = File(dst);
-        ok = validApk(f) && (resp.contentLength == null || f.lengthSync() == resp.contentLength);
+        final total = resp.contentLength ?? 0;
+        final sink = f.openWrite();
+        var got = 0;
+        try {
+          await for (final chunk in resp.stream.timeout(const Duration(seconds: 25))) {
+            if (cancelled) break;
+            sink.add(chunk);
+            got += chunk.length;
+            status.value = t('ডাউনলোড: ${_mb(got)} / ${_mb(total)} MB', 'Downloading: ${_mb(got)} / ${_mb(total)} MB');
+            prog.value = total > 0 ? got / total : null;
+          }
+        } finally {
+          await sink.close();
+        }
+        ok = !cancelled && _validApk(f) && (total == 0 || f.lengthSync() == total);
+      } else {
+        status.value = t('GitHub-এ APK পাওয়া যায়নি (${resp.statusCode}), ফোনের APK নেওয়া হচ্ছে...',
+            'APK not on GitHub (${resp.statusCode}), using installed APK...');
       }
+    } catch (_) {
+      status.value = t('ডাউনলোড হয়নি, ফোনের APK নেওয়া হচ্ছে...', 'Download failed, using installed APK...');
     } finally {
       client.close();
     }
-  } catch (_) {}
-  if (!ok) {
-    try {
+    if (cancelled) return;
+
+    // ২) না পারলে ফোনে ইনস্টল থাকা APK-র কপি
+    if (!ok) {
+      prog.value = null;
       String? src;
       try {
         src = await const MethodChannel('mychat/app').invokeMethod<String>('apkPath');
@@ -225,24 +319,19 @@ Future<void> shareApk(BuildContext context) async {
         src = RegExp(r'(/data/app/[^\s]*?base\.apk)').firstMatch(maps)?.group(1);
       }
       if (src == null) throw 'APK file not found';
+      status.value = t('কপি হচ্ছে (${_mb(File(src).lengthSync())} MB)...', 'Copying (${_mb(File(src).lengthSync())} MB)...');
       await File(src).copy(dst);
-      ok = validApk(File(dst));
-    } catch (e) {
-      msg.hideCurrentSnackBar();
-      msg.showSnackBar(SnackBar(content: m.Text(t('APK শেয়ার করা যায়নি: $e', 'Could not share APK: $e'))));
-      return;
+      ok = _validApk(f);
     }
-  }
-  msg.hideCurrentSnackBar();
-  if (!ok) {
-    msg.showSnackBar(SnackBar(content: m.Text(t('APK ফাইল ঠিক নেই', 'APK file is not valid'))));
-    return;
-  }
-  try {
+    if (!ok) throw t('APK ফাইল ঠিক নেই', 'APK file is not valid');
+
+    status.value = t('শেয়ার খোলা হচ্ছে...', 'Opening share...');
+    final size = _mb(f.lengthSync());
+    closeDialog();
     await Share.shareXFiles([XFile(dst, mimeType: 'application/vnd.android.package-archive', name: 'MyChat.apk')],
-        text: 'MyChat');
+        text: 'MyChat ($size MB)');
   } catch (e) {
-    msg.showSnackBar(SnackBar(content: m.Text(t('APK শেয়ার করা যায়নি: $e', 'Could not share APK: $e'))));
+    fail('$e');
   }
 }
 
