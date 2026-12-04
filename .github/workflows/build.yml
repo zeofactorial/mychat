@@ -73,8 +73,9 @@ jobs:
         run: |
           for F in android/app/build.gradle.kts android/app/build.gradle; do
             [ -f "$F" ] && sed -i -E 's/minSdk(Version)? ?=? ?flutter\.minSdkVersion/minSdk = 24/' "$F"
+            [ -f "$F" ] && sed -i -E 's/compileSdk(Version)? ?=? ?flutter\.compileSdkVersion/compileSdk = 37/' "$F"
           done
-          grep -n "minSdk" android/app/build.gradle* || true
+          grep -n "minSdk\|compileSdk" android/app/build.gradle* || true
 
       - name: Pin Kotlin plugin version (new Kotlin not on Maven yet)
         run: |
