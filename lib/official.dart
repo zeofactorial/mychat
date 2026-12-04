@@ -1,4 +1,11 @@
+import 'dart:async';
+import 'dart:io';
+import 'dart:typed_data';
+import 'package:audioplayers/audioplayers.dart';
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/gestures.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:record/record.dart';
 import 'package:flutter/material.dart' hide Text;
 import 'package:flutter/material.dart' as m show Text;
 import 'package:shared_preferences/shared_preferences.dart';
@@ -8,6 +15,7 @@ import 'package:url_launcher/url_launcher.dart';
 import 'i18n.dart';
 import 'main.dart';
 import 'popup_banner.dart' show navKey, showMessagePopup;
+import 'chat_page.dart' show ImageViewPage;
 
 /// "MyChat" অফিশিয়াল অ্যাকাউন্ট: অ্যাডমিন (কর্তৃপক্ষ) ঘোষণা পাঠায়, সব ইউজার চ্যাট তালিকায় পায়।
 /// একটা মেসেজ = সার্ভারে একটাই সারি (announcements), প্রতি ইউজারের জন্য আলাদা কপি হয় না।
@@ -155,6 +163,10 @@ class _OfficialPageState extends State<OfficialPage> {
   final _sc = ScrollController();
   List<Map<String, dynamic>> _items = [];
   bool _loading = true, _sending = false;
+  final _rec = AudioRecorder();
+  bool _recording = false;
+  int _recSecs = 0;
+  Timer? _recT;
 
   @override
   void initState() {
@@ -171,6 +183,8 @@ class _OfficialPageState extends State<OfficialPage> {
     Official.viewing = false;
     Official.tick.removeListener(_load);
     Official.markSeen();
+    _recT?.cancel();
+    _rec.dispose();
     _c.dispose();
     _sc.dispose();
     super.dispose();
@@ -210,6 +224,109 @@ class _OfficialPageState extends State<OfficialPage> {
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: m.Text(msg)));
     }
     if (mounted) setState(() => _sending = false);
+  }
+
+  void _err(Object e) {
+    final s = '$e';
+    final msg = (s.contains('row-level security') || s.contains('42501'))
+        ? t('পাঠানো যায়নি: এই অ্যাকাউন্ট অ্যাডমিন নয় (SQL চালিয়েছ?)', 'Not sent: not an admin (did you run the SQL?)')
+        : (s.contains('Bucket not found') || s.contains('kind') || s.contains('file_url'))
+            ? t('SQL চালাওনি: official_media_setup.sql Run করো', 'Run official_media_setup.sql in Supabase first')
+            : s;
+    if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: m.Text(msg)));
+  }
+
+  Future<void> _sendMedia(String kind, Uint8List bytes, String name, String ext, {int? ms}) async {
+    setState(() => _sending = true);
+    try {
+      final path = 'a/${DateTime.now().millisecondsSinceEpoch}.$ext';
+      final ct = kind == 'image' ? 'image/${ext == 'jpg' ? 'jpeg' : ext}' : kind == 'video' ? 'video/mp4' : kind == 'voice' ? 'audio/mp4' : 'application/octet-stream';
+      await supabase.storage.from('official-media').uploadBinary(path, bytes, fileOptions: FileOptions(contentType: ct));
+      final url = supabase.storage.from('official-media').getPublicUrl(path);
+      final label = kind == 'image' ? '🖼 Photo' : kind == 'video' ? '🎬 Video' : kind == 'voice' ? '🎤 Voice message' : '📎 $name';
+      await supabase.from('announcements').insert({
+        'text': label, 'created_by': myId, 'kind': kind, 'file_url': url, 'file_name': name, 'duration_ms': ms,
+      });
+      await _load();
+    } catch (e) {
+      _err(e);
+    }
+    if (mounted) setState(() => _sending = false);
+  }
+
+  Future<void> _pick(String kind) async {
+    try {
+      final res = await FilePicker.platform.pickFiles(
+          type: kind == 'image' ? FileType.image : kind == 'video' ? FileType.video : FileType.any, withData: true);
+      final f = res?.files.first;
+      final b = f?.bytes;
+      if (f == null || b == null) return;
+      if (b.length > 45 * 1024 * 1024) {
+        if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: m.Text(t('ফাইল ৪৫ MB-এর বেশি হতে পারবে না', 'File must be under 45 MB'))));
+        return;
+      }
+      var ext = (f.extension ?? 'bin').toLowerCase();
+      if (!RegExp(r'^[a-z0-9]{1,6}$').hasMatch(ext)) ext = 'bin';
+      await _sendMedia(kind, b, f.name, ext);
+    } catch (e) {
+      _err(e);
+    }
+  }
+
+  Future<void> _toggleRec() async {
+    try {
+      if (!_recording) {
+        if (!await _rec.hasPermission()) return;
+        final dir = await getTemporaryDirectory();
+        await _rec.start(const RecordConfig(encoder: AudioEncoder.aacLc), path: '${dir.path}/o_${DateTime.now().millisecondsSinceEpoch}.m4a');
+        _recSecs = 0;
+        _recT = Timer.periodic(const Duration(seconds: 1), (_) {
+          if (mounted) setState(() => _recSecs++);
+        });
+        setState(() => _recording = true);
+      } else {
+        _recT?.cancel();
+        final path = await _rec.stop();
+        final secs = _recSecs;
+        setState(() => _recording = false);
+        if (path == null || secs < 1) return;
+        final bytes = await File(path).readAsBytes();
+        await _sendMedia('voice', bytes, 'voice.m4a', 'm4a', ms: secs * 1000);
+      }
+    } catch (e) {
+      setState(() => _recording = false);
+      _err(e);
+    }
+  }
+
+  Widget _body(Map<String, dynamic> it, ColorScheme cs) {
+    final kind = '${it['kind'] ?? 'text'}';
+    final url = it['file_url'] as String?;
+    final fg = cs.onPrimaryContainer;
+    if (url == null || kind == 'text') {
+      return _Linkified('${it['text']}', style: TextStyle(fontSize: 15, color: fg), linkColor: cs.primary);
+    }
+    if (kind == 'image') {
+      return GestureDetector(
+        onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => ImageViewPage(url: url))),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(12),
+          child: Image.network(url, width: 240, fit: BoxFit.cover,
+              loadingBuilder: (c, w, p) => p == null ? w : const SizedBox(width: 240, height: 160, child: Center(child: CircularProgressIndicator())),
+              errorBuilder: (_, __, ___) => const SizedBox(width: 240, height: 80, child: Icon(Icons.broken_image))),
+        ),
+      );
+    }
+    if (kind == 'voice') return _OfficialVoice(url: url, ms: (it['duration_ms'] as num?)?.toInt() ?? 0, color: cs.primary);
+    final isVideo = kind == 'video';
+    return InkWell(
+      onTap: () => launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication),
+      child: Row(mainAxisSize: MainAxisSize.min, children: [
+        Icon(isVideo ? Icons.play_circle_fill : Icons.insert_drive_file, size: 38, color: cs.primary),
+        const SizedBox(width: 8),
+        Flexible(child: m.Text(isVideo ? t('ভিডিও চালাও', 'Play video') : '${it['file_name'] ?? it['text']}', style: TextStyle(color: fg, fontWeight: FontWeight.w600))),
+      ]),
+    );
   }
 
   Future<void> _delete(Map<String, dynamic> it) async {
@@ -272,7 +389,7 @@ class _OfficialPageState extends State<OfficialPage> {
                               constraints: BoxConstraints(maxWidth: MediaQuery.of(context).size.width * 0.82),
                               decoration: BoxDecoration(color: cs.primaryContainer, borderRadius: BorderRadius.circular(16)),
                               child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
-                                _Linkified('${it['text']}', style: TextStyle(fontSize: 15, color: cs.onPrimaryContainer), linkColor: cs.primary),
+                                _body(it, cs),
                                 const SizedBox(height: 4),
                                 m.Text(_when(it['created_at']), style: TextStyle(fontSize: 11, color: cs.onPrimaryContainer.withAlpha(150))),
                               ]),
@@ -289,10 +406,30 @@ class _OfficialPageState extends State<OfficialPage> {
             builder: (context, admin, _) => admin
                 ? Padding(
                     padding: const EdgeInsets.fromLTRB(12, 6, 12, 10),
-                    child: Row(children: [
+                    child: _recording
+                        ? Row(children: [
+                            const Icon(Icons.fiber_manual_record, color: Colors.red, size: 14),
+                            const SizedBox(width: 6),
+                            m.Text('${_recSecs ~/ 60}:${(_recSecs % 60).toString().padLeft(2, '0')}'),
+                            const Spacer(),
+                            m.Text(t('রেকর্ড হচ্ছে... পাঠাতে চাপো', 'Recording... tap to send')),
+                            const SizedBox(width: 8),
+                            IconButton.filled(onPressed: _toggleRec, icon: const Icon(Icons.send)),
+                          ])
+                        : Row(children: [
+                      PopupMenuButton<String>(
+                        icon: const Icon(Icons.attach_file),
+                        onSelected: _pick,
+                        itemBuilder: (_) => [
+                          PopupMenuItem(value: 'image', child: m.Text(t('🖼 ছবি', '🖼 Photo'))),
+                          PopupMenuItem(value: 'video', child: m.Text(t('🎬 ভিডিও', '🎬 Video'))),
+                          PopupMenuItem(value: 'file', child: m.Text(t('📎 ফাইল', '📎 File'))),
+                        ],
+                      ),
                       Expanded(
                         child: TextField(
                           controller: _c,
+                          onChanged: (_) => setState(() {}),
                           minLines: 1,
                           maxLines: 5,
                           decoration: InputDecoration(
@@ -305,10 +442,10 @@ class _OfficialPageState extends State<OfficialPage> {
                       ),
                       const SizedBox(width: 8),
                       IconButton.filled(
-                        onPressed: _sending ? null : _send,
+                        onPressed: _sending ? null : (_c.text.trim().isEmpty ? _toggleRec : _send),
                         icon: _sending
                             ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
-                            : const Icon(Icons.send),
+                            : Icon(_c.text.trim().isEmpty ? Icons.mic : Icons.send),
                       ),
                     ]),
                   )
@@ -375,5 +512,59 @@ class _LinkifiedState extends State<_Linkified> {
     }
     if (i < txt.length) spans.add(TextSpan(text: txt.substring(i)));
     return m.Text.rich(TextSpan(style: widget.style, children: spans));
+  }
+}
+
+/// অফিশিয়াল ভয়েস মেসেজ প্লেয়ার (পাবলিক লিংক থেকে)
+class _OfficialVoice extends StatefulWidget {
+  final String url;
+  final int ms;
+  final Color color;
+  const _OfficialVoice({required this.url, required this.ms, required this.color});
+  @override
+  State<_OfficialVoice> createState() => _OfficialVoiceState();
+}
+
+class _OfficialVoiceState extends State<_OfficialVoice> {
+  final _p = AudioPlayer();
+  bool _playing = false;
+  Duration _pos = Duration.zero;
+  StreamSubscription? _a, _b;
+
+  @override
+  void initState() {
+    super.initState();
+    _a = _p.onPositionChanged.listen((d) => mounted ? setState(() => _pos = d) : null);
+    _b = _p.onPlayerComplete.listen((_) => mounted ? setState(() { _playing = false; _pos = Duration.zero; }) : null);
+  }
+
+  @override
+  void dispose() {
+    _a?.cancel();
+    _b?.cancel();
+    _p.dispose();
+    super.dispose();
+  }
+
+  Future<void> _tap() async {
+    if (_playing) {
+      await _p.pause();
+      setState(() => _playing = false);
+    } else {
+      await _p.play(UrlSource(widget.url));
+      setState(() => _playing = true);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final total = widget.ms > 0 ? widget.ms : 1;
+    final secs = (widget.ms / 1000).round();
+    return Row(mainAxisSize: MainAxisSize.min, children: [
+      IconButton(onPressed: _tap, icon: Icon(_playing ? Icons.pause_circle_filled : Icons.play_circle_fill, size: 36, color: widget.color)),
+      SizedBox(width: 120, child: LinearProgressIndicator(value: (_pos.inMilliseconds / total).clamp(0.0, 1.0).toDouble())),
+      const SizedBox(width: 8),
+      m.Text('${secs ~/ 60}:${(secs % 60).toString().padLeft(2, '0')}', style: const TextStyle(fontSize: 12)),
+    ]);
   }
 }

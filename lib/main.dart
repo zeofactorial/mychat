@@ -395,6 +395,9 @@ class _LoginPageState extends State<LoginPage> {
   bool _isSignUp = false;
   bool _loading = false;
   bool _verify = false;
+  bool _showPw = false, _forgot = false, _fSent = false;
+  final _fCode = TextEditingController();
+  final _newPw = TextEditingController();
   int _cool = 0;
   Timer? _timer;
 
@@ -515,6 +518,128 @@ class _LoginPageState extends State<LoginPage> {
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: m.Text(text)));
   }
 
+  Future<void> _forgotSend() async {
+    final e = _email.text.trim();
+    if (e.isEmpty || !e.contains('@')) {
+      _msg(t('ইমেইল দাও', 'Enter your email'));
+      return;
+    }
+    setState(() => _loading = true);
+    try {
+      await supabase.auth.resetPasswordForEmail(e);
+      if (mounted) setState(() => _fSent = true);
+      _startCooldown();
+    } on AuthException catch (x) {
+      _msg(x.message);
+    } catch (x) {
+      _msg('$x');
+    }
+    if (mounted) setState(() => _loading = false);
+  }
+
+  Future<void> _forgotConfirm() async {
+    final code = _fCode.text.trim(), np = _newPw.text;
+    if (code.length < 6 || np.length < 6) {
+      _msg(t('কোড আর কমপক্ষে ৬ অক্ষরের নতুন পাসওয়ার্ড দাও', 'Enter the code and a new password (min 6 characters)'));
+      return;
+    }
+    setState(() => _loading = true);
+    signupHold.value = true;
+    try {
+      await supabase.auth.verifyOTP(type: OtpType.recovery, email: _email.text.trim(), token: code);
+      await supabase.auth.updateUser(UserAttributes(password: np));
+      await supabase.auth.signOut();
+      _msg(t('পাসওয়ার্ড বদলানো হয়েছে। নতুন পাসওয়ার্ড দিয়ে লগইন করো।', 'Password changed. Log in with your new password.'));
+      if (mounted) {
+        setState(() {
+          _forgot = false;
+          _fSent = false;
+          _fCode.clear();
+          _newPw.clear();
+          _password.clear();
+        });
+      }
+    } on AuthException catch (x) {
+      _msg(x.message);
+      try {
+        await supabase.auth.signOut();
+      } catch (_) {}
+    } catch (x) {
+      _msg('$x');
+      try {
+        await supabase.auth.signOut();
+      } catch (_) {}
+    }
+    signupHold.value = false;
+    if (mounted) setState(() => _loading = false);
+  }
+
+  Widget _forgotForm() {
+    return Column(mainAxisSize: MainAxisSize.min, children: [
+      Text(t('পাসওয়ার্ড রিসেট', 'Reset password'), style: Theme.of(context).textTheme.titleLarge),
+      const SizedBox(height: 12),
+      TextField(
+        controller: _email,
+        enabled: !_fSent,
+        keyboardType: TextInputType.emailAddress,
+        decoration: InputDecoration(labelText: tr('ইমেইল'), border: const OutlineInputBorder()),
+      ),
+      const SizedBox(height: 12),
+      if (!_fSent)
+        SizedBox(
+          width: double.infinity,
+          child: FilledButton(
+            onPressed: _loading ? null : _forgotSend,
+            child: m.Text(t('কোড পাঠাও', 'Send code')),
+          ),
+        )
+      else ...[
+        m.Text(t('ইমেইলে ৬ সংখ্যার কোড পাঠানো হয়েছে', 'We emailed you a code'), textAlign: TextAlign.center),
+        const SizedBox(height: 8),
+        TextField(
+          controller: _fCode,
+          keyboardType: TextInputType.number,
+          textAlign: TextAlign.center,
+          maxLength: 8,
+          style: const TextStyle(fontSize: 24, letterSpacing: 6),
+          decoration: InputDecoration(labelText: t('কোড', 'Code'), border: const OutlineInputBorder()),
+        ),
+        const SizedBox(height: 4),
+        TextField(
+          controller: _newPw,
+          obscureText: !_showPw,
+          decoration: InputDecoration(
+            labelText: t('নতুন পাসওয়ার্ড', 'New password'),
+            border: const OutlineInputBorder(),
+            suffixIcon: IconButton(
+              icon: Icon(_showPw ? Icons.visibility_off : Icons.visibility),
+              onPressed: () => setState(() => _showPw = !_showPw),
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
+        SizedBox(
+          width: double.infinity,
+          child: FilledButton(
+            onPressed: _loading ? null : _forgotConfirm,
+            child: m.Text(t('পাসওয়ার্ড বদলাও', 'Change password')),
+          ),
+        ),
+        TextButton(
+          onPressed: _cool > 0 || _loading ? null : _forgotSend,
+          child: m.Text(_cool > 0 ? t('আবার পাঠাও ($_cool সে.)', 'Resend ($_cool s)') : t('আবার কোড পাঠাও', 'Resend code')),
+        ),
+      ],
+      TextButton(
+        onPressed: () => setState(() {
+          _forgot = false;
+          _fSent = false;
+        }),
+        child: m.Text(t('পেছনে যাও', 'Back')),
+      ),
+    ]);
+  }
+
   Widget _verifyForm() {
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -592,7 +717,9 @@ class _LoginPageState extends State<LoginPage> {
                   const SizedBox(height: 12),
                   Text('MyChat', style: Theme.of(context).textTheme.headlineMedium),
                   const SizedBox(height: 24),
-                  if (_verify)
+                  if (_forgot)
+                    _forgotForm()
+                  else if (_verify)
                     _verifyForm()
                   else ...[
                     if (_isSignUp) ...[
@@ -616,10 +743,14 @@ class _LoginPageState extends State<LoginPage> {
                     const SizedBox(height: 12),
                     TextField(
                       controller: _password,
-                      obscureText: true,
+                      obscureText: !_showPw,
                       decoration: InputDecoration(
                         labelText: tr('পাসওয়ার্ড'),
                         border: const OutlineInputBorder(),
+                        suffixIcon: IconButton(
+                          icon: Icon(_showPw ? Icons.visibility_off : Icons.visibility),
+                          onPressed: () => setState(() => _showPw = !_showPw),
+                        ),
                       ),
                     ),
                     const SizedBox(height: 20),
@@ -636,6 +767,14 @@ class _LoginPageState extends State<LoginPage> {
                             : Text(_isSignUp ? 'সাইন আপ' : 'লগইন'),
                       ),
                     ),
+                    if (!_isSignUp)
+                      TextButton(
+                        onPressed: () => setState(() {
+                          _forgot = true;
+                          _fSent = false;
+                        }),
+                        child: m.Text(t('পাসওয়ার্ড ভুলে গেছ?', 'Forgot password?')),
+                      ),
                     TextButton(
                       onPressed: () => setState(() => _isSignUp = !_isSignUp),
                       child: Text(_isSignUp
