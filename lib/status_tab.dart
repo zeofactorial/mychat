@@ -1,3 +1,4 @@
+import 'app_extras.dart' show notifyPost;
 import 'dart:async';
 import 'dart:math' as math;
 import 'dart:typed_data';
@@ -237,6 +238,7 @@ class _StatusTabState extends State<StatusTab> {
         await supabase
             .from('status_reactions')
             .upsert({'status_id': id, 'user_id': myId, 'emoji': emoji}, onConflict: 'status_id,user_id');
+        notifyPost(toUser: st['user_id'] as String, kind: 'react', statusId: id, text: emoji);
       }
     } catch (e) {
       _snack(t('রিঅ্যাক্ট হয়নি: $e', 'Reaction failed: $e'));
@@ -670,7 +672,7 @@ class _StatusViewerState extends State<StatusViewer> {
 }
 
 // ---------------- ফিড কার্ড: রিঅ্যাক্ট (বার্স্ট অ্যানিমেশন), কমেন্ট, শেয়ার ----------------
-const _reactionSet = ['🧊', '⚡', '👑', '😎', '💀'];
+const reactionSet = ['🧊', '⚡', '👑', '😎', '💀'];
 const _reactionLabel = ['Cold', 'Aura', 'Peak', 'Vibe', 'Dead'];
 
 class _StatusCard extends StatefulWidget {
@@ -765,24 +767,24 @@ class _StatusCardState extends State<_StatusCard> {
           boxShadow: const [BoxShadow(blurRadius: 8, color: Colors.black26)],
         ),
         child: Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [
-          for (var i = 0; i < _reactionSet.length; i++)
+          for (var i = 0; i < reactionSet.length; i++)
             TweenAnimationBuilder<double>(
               tween: Tween(begin: 0, end: 1),
               duration: Duration(milliseconds: 300 + i * 70),
               curve: Curves.elasticOut,
               builder: (context, v, child) => Transform.scale(scale: v, child: child),
               child: GestureDetector(
-                onTap: () => _pick(_reactionSet[i]),
+                onTap: () => _pick(reactionSet[i]),
                 child: Container(
                   padding: const EdgeInsets.all(5),
                   decoration: BoxDecoration(
                     shape: BoxShape.circle,
-                    color: mine == _reactionSet[i]
+                    color: mine == reactionSet[i]
                         ? Theme.of(context).colorScheme.primaryContainer
                         : Colors.transparent,
                   ),
                   child: Column(mainAxisSize: MainAxisSize.min, children: [
-                    m.Text(_reactionSet[i], style: const TextStyle(fontSize: 28)),
+                    m.Text(reactionSet[i], style: const TextStyle(fontSize: 28)),
                     m.Text(_reactionLabel[i], style: const TextStyle(fontSize: 11)),
                   ]),
                 ),
@@ -911,6 +913,7 @@ class CommentsSheetState extends State<CommentsSheet> {
   bool _loading = true;
   bool _sending = false;
   Map<String, dynamic>? _replyTo; // যে কমেন্টে রিপ্লাই হচ্ছে
+  String? _editingId; // যে কমেন্ট এডিট হচ্ছে
 
   @override
   void initState() {
@@ -947,12 +950,25 @@ class CommentsSheetState extends State<CommentsSheet> {
     if (txt.isEmpty || _sending) return;
     setState(() => _sending = true);
     try {
+      if (_editingId != null) {
+        await supabase.from('status_comments').update({'text': txt}).eq('id', _editingId!);
+        _c.clear();
+        _editingId = null;
+        await _load();
+        if (mounted) setState(() => _sending = false);
+        return;
+      }
       await supabase.from('status_comments').insert({
         'status_id': widget.statusId,
         'user_id': myId,
         'text': txt,
         if (_replyTo != null) 'parent_id': (_replyTo!['parent_id'] ?? _replyTo!['id']).toString(),
       });
+      notifyPost(toUser: widget.ownerId, kind: 'comment', statusId: widget.statusId, text: txt);
+      final rt = _replyTo?['user_id'] as String?;
+      if (rt != null && rt != widget.ownerId) {
+        notifyPost(toUser: rt, kind: 'reply', statusId: widget.statusId, text: txt);
+      }
       _c.clear();
       _replyTo = null;
       await _load();
@@ -963,6 +979,67 @@ class CommentsSheetState extends State<CommentsSheet> {
       }
     }
     if (mounted) setState(() => _sending = false);
+  }
+
+  void _startReply(Map<String, dynamic> r) {
+    setState(() {
+      _replyTo = r;
+      _editingId = null;
+    });
+    _c.text = '@${nameOf(r['user_id'] as String)} ';
+    _c.selection = TextSelection.collapsed(offset: _c.text.length);
+  }
+
+  // কমেন্টে চেপে ধরলে: রিপ্লাই / এডিট / কপি / ডিলিট
+  void _menu(Map<String, dynamic> r) {
+    final mine = (r['user_id'] as String) == myId;
+    final canDel = mine || widget.ownerId == myId;
+    showModalBottomSheet(
+      context: context,
+      builder: (s) => SafeArea(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          ListTile(
+            leading: const Icon(Icons.reply),
+            title: m.Text(t('রিপ্লাই', 'Reply')),
+            onTap: () {
+              Navigator.pop(s);
+              _startReply(r);
+            },
+          ),
+          if (mine)
+            ListTile(
+              leading: const Icon(Icons.edit),
+              title: m.Text(t('এডিট', 'Edit')),
+              onTap: () {
+                Navigator.pop(s);
+                setState(() {
+                  _editingId = r['id'].toString();
+                  _replyTo = null;
+                });
+                _c.text = (r['text'] as String?) ?? '';
+                _c.selection = TextSelection.collapsed(offset: _c.text.length);
+              },
+            ),
+          ListTile(
+            leading: const Icon(Icons.copy),
+            title: m.Text(t('কপি', 'Copy')),
+            onTap: () {
+              Navigator.pop(s);
+              Clipboard.setData(ClipboardData(text: (r['text'] as String?) ?? ''));
+            },
+          ),
+          if (canDel)
+            ListTile(
+              leading: const Icon(Icons.delete, color: Colors.red),
+              title: m.Text(t('ডিলিট', 'Delete'), style: const TextStyle(color: Colors.red)),
+              onTap: () {
+                Navigator.pop(s);
+                _del(r);
+              },
+            ),
+        ]),
+      ),
+    );
   }
 
   // মূল কমেন্ট, তার নিচে তার রিপ্লাইগুলো
@@ -1010,7 +1087,6 @@ class CommentsSheetState extends State<CommentsSheet> {
                           final r = _flat()[i];
                           final u = r['user_id'] as String;
                           final isReply = r['parent_id'] != null;
-                          final canDel = u == myId || widget.ownerId == myId;
                           return ListTile(
                             contentPadding: EdgeInsets.only(left: isReply ? 56 : 16, right: 8),
                             leading: Avatar(nameOf(u), uid: u, radius: isReply ? 14 : 18),
@@ -1035,14 +1111,26 @@ class CommentsSheetState extends State<CommentsSheet> {
                                 ),
                               ),
                             ]),
-                            trailing: canDel
-                                ? IconButton(
-                                    icon: const Icon(Icons.close, size: 18), onPressed: () => _del(r))
-                                : null,
+                            onLongPress: () => _menu(r),
                           );
                         },
                       ),
           ),
+          if (_editingId != null)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 8, 0),
+              child: Row(children: [
+                Expanded(
+                    child: m.Text(t('কমেন্ট এডিট করছ', 'Editing comment'),
+                        style: TextStyle(fontSize: 12, color: Theme.of(context).hintColor))),
+                IconButton(
+                    icon: const Icon(Icons.close, size: 16),
+                    onPressed: () => setState(() {
+                          _editingId = null;
+                          _c.clear();
+                        })),
+              ]),
+            ),
           if (_replyTo != null)
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 0, 8, 0),

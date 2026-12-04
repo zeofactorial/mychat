@@ -1,3 +1,5 @@
+import 'package:receive_sharing_intent/receive_sharing_intent.dart';
+import 'app_extras.dart';
 import 'dart:async';
 import 'dart:convert';
 
@@ -810,6 +812,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   bool _loading = true;
   Set<String> _pins = {};
   int _tab = 0;
+  final _scaffoldKey = GlobalKey<ScaffoldState>();
+  StreamSubscription? _shareSub;
+  Map<String, int> _hidden = {};
   Map<String, int> _unread = {};
   String _q = '';
 
@@ -818,6 +823,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     unreadTick.addListener(_loadUnread);
+    _initShareIntent();
     _loadPins();
     _init();
   }
@@ -893,12 +899,31 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           .select('id')
           .eq('to_user', myId)
           .eq('status', 'pending');
-      if (mounted) setState(() => _reqCount = (rows as List).length);
+      var n = (rows as List).length;
+      try {
+        final pn = await supabase.from('post_notifs').select('id').eq('to_user', myId).eq('seen', false);
+        n += (pn as List).length;
+      } catch (_) {}
+      if (mounted) setState(() => _reqCount = n);
     } catch (_) {}
   }
 
   void _watchRequests() {
     _loadReqCount();
+    supabase
+        .channel('home-postnotifs')
+        .onPostgresChanges(
+          event: PostgresChangeEvent.insert,
+          schema: 'public',
+          table: 'post_notifs',
+          filter: PostgresChangeFilter(type: PostgresChangeFilterType.eq, column: 'to_user', value: myId),
+          callback: (p) {
+            _loadReqCount();
+            final r = p.newRecord;
+            showMessagePopup(title: nameOf(r['from_user'] as String?), body: notifText(r));
+          },
+        )
+        .subscribe();
     _reqCh = supabase
         .channel('home-requests')
         .onPostgresChanges(
@@ -1046,6 +1071,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     unreadTick.removeListener(_loadUnread);
+    _shareSub?.cancel();
     _tokenSub?.cancel();
     CallService.I.stop();
     if (_presence != null) supabase.removeChannel(_presence!);
@@ -1054,8 +1080,81 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     super.dispose();
   }
 
+  // অন্য অ্যাপ থেকে শেয়ার করা ছবি/ভিডিও/ফাইল/টেক্সট
+  void _initShareIntent() {
+    void handle(List<SharedMediaFile> v) {
+      if (v.isEmpty || supabase.auth.currentUser == null) return;
+      navKey.currentState?.push(MaterialPageRoute(builder: (_) => ShareTargetPage(items: v)));
+      ReceiveSharingIntent.instance.reset();
+    }
+
+    try {
+      ReceiveSharingIntent.instance.getInitialMedia().then(handle);
+      _shareSub = ReceiveSharingIntent.instance.getMediaStream().listen(handle);
+    } catch (_) {}
+  }
+
+  bool _isHidden(Map<String, dynamic> c) {
+    final h = _hidden[c['id'].toString()];
+    if (h == null) return false;
+    final ms = DateTime.tryParse('${c['last_at']}')?.millisecondsSinceEpoch ?? 0;
+    return ms <= h;
+  }
+
+  Future<void> _deleteChat(Map<String, dynamic> c) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (d) => AlertDialog(
+        title: m.Text(t('চ্যাট ডিলিট করবে?', 'Delete this chat?')),
+        content: m.Text(t('এই চ্যাট তোমার তালিকা থেকে সরে যাবে। নতুন মেসেজ এলে আবার দেখা যাবে।',
+            'It will be removed from your list. It will reappear if a new message arrives.')),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(d, false), child: m.Text(t('না', 'No'))),
+          TextButton(onPressed: () => Navigator.pop(d, true), child: m.Text(t('ডিলিট', 'Delete'))),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    setState(() => _hidden[c['id'].toString()] = DateTime.now().millisecondsSinceEpoch);
+    final p = await SharedPreferences.getInstance();
+    await p.setString('hidden_chats', jsonEncode(_hidden));
+  }
+
+  void _chatMenu(Map<String, dynamic> c) {
+    final pinned = _pins.contains(c['id']);
+    showModalBottomSheet(
+      context: context,
+      builder: (s) => SafeArea(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          ListTile(
+            leading: Icon(pinned ? Icons.push_pin_outlined : Icons.push_pin),
+            title: m.Text(pinned ? t('পিন সরাও', 'Unpin chat') : t('চ্যাট পিন করো', 'Pin chat')),
+            onTap: () {
+              Navigator.pop(s);
+              _togglePin(c['id'] as String);
+            },
+          ),
+          ListTile(
+            leading: const Icon(Icons.delete_outline, color: Colors.red),
+            title: m.Text(t('চ্যাট ডিলিট করো', 'Delete chat'), style: const TextStyle(color: Colors.red)),
+            onTap: () {
+              Navigator.pop(s);
+              _deleteChat(c);
+            },
+          ),
+        ]),
+      ),
+    );
+  }
+
   Future<void> _loadPins() async {
     final p = await SharedPreferences.getInstance();
+    final hs = p.getString('hidden_chats');
+    if (hs != null) {
+      try {
+        _hidden = (jsonDecode(hs) as Map).map((k, v) => MapEntry('$k', (v as num).toInt()));
+      } catch (_) {}
+    }
     if (mounted) setState(() => _pins = (p.getStringList('pins') ?? <String>[]).toSet());
   }
 
@@ -1121,7 +1220,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       valueListenable: onlineUsers,
       builder: (context, on, _) => InkWell(
         onTap: () => _openChat(c),
-        onLongPress: () => _togglePin(c['id'] as String),
+        onLongPress: () => _chatMenu(c),
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 9),
           child: Row(children: [
@@ -1235,9 +1334,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     );
   }
 
-  Widget _title(String text, {List<Widget> actions = const []}) => Padding(
-        padding: const EdgeInsets.fromLTRB(20, 12, 8, 4),
+  Widget _title(String text, {List<Widget> actions = const [], Widget? leading}) => Padding(
+        padding: EdgeInsets.fromLTRB(leading == null ? 20 : 6, 12, 8, 4),
         child: Row(children: [
+          if (leading != null) leading,
           Expanded(
             child: m.Text(text,
                 style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w700)),
@@ -1258,7 +1358,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       child: ListView(
         padding: const EdgeInsets.only(bottom: 90),
         children: [
-          _title('MyChat', actions: [
+          _title('MyChat',
+              leading: IconButton(
+                  icon: const Icon(Icons.menu), onPressed: () => _scaffoldKey.currentState?.openDrawer()),
+              actions: [
             IconButton(
               tooltip: t('নোটিফিকেশন', 'Notifications'),
               onPressed: _openRequests,
@@ -1343,7 +1446,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     // শুধু যাদের সাথে মেসেজ হয়েছে (বা গ্রুপ) তারাই তালিকায় থাকবে
     final visible = _convs
         .where((c) =>
-            c['is_group'] == true || c['last_content'] != null || c['last_deleted'] == true)
+            (c['is_group'] == true || c['last_content'] != null || c['last_deleted'] == true) && !_isHidden(c))
         .toList();
     return ValueListenableBuilder<String>(
       valueListenable: appLang,
@@ -1353,6 +1456,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           if (!didPop) setState(() => _tab = 0);
         },
         child: Scaffold(
+        key: _scaffoldKey,
+        drawer: AppDrawer(onSettings: () => setState(() => _tab = 3)),
         body: SafeArea(
           child: IndexedStack(index: _tab, children: [
             _loading ? const Center(child: CircularProgressIndicator()) : _chatsTab(visible),

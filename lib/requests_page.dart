@@ -1,3 +1,4 @@
+import 'app_extras.dart' show ActivityList;
 import 'package:flutter/material.dart' hide Text;
 import 'package:flutter/material.dart' as m show Text;
 
@@ -148,7 +149,7 @@ class _RequestsPageState extends State<RequestsPage> {
     return ValueListenableBuilder<String>(
       valueListenable: appLang,
       builder: (context, _, __) => DefaultTabController(
-        length: 2,
+        length: 3,
         child: Scaffold(
           appBar: AppBar(
             title: m.Text(t('নোটিফিকেশন', 'Notifications')),
@@ -168,6 +169,7 @@ class _RequestsPageState extends State<RequestsPage> {
                 ]),
               ),
               Tab(text: t('পাঠানো রিকোয়েস্ট', 'Sent')),
+              Tab(text: t('অ্যাক্টিভিটি', 'Activity')),
             ]),
           ),
           body: _loading
@@ -175,6 +177,7 @@ class _RequestsPageState extends State<RequestsPage> {
               : TabBarView(children: [
                   RefreshIndicator(onRefresh: _load, child: _receivedTab()),
                   RefreshIndicator(onRefresh: _load, child: _sentTab()),
+                  const ActivityList(),
                 ]),
         ),
       ),

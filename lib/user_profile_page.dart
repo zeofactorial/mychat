@@ -1,4 +1,5 @@
-import 'status_tab.dart' show CommentsSheet;
+import 'app_extras.dart' show notifyPost;
+import 'status_tab.dart' show CommentsSheet, reactionSet;
 import 'package:flutter/material.dart' hide Text;
 import 'package:flutter/material.dart' as m show Text;
 import 'package:flutter/services.dart';
@@ -203,12 +204,38 @@ class _UserProfilePageState extends State<UserProfilePage> {
   bool _sending = false;
   bool _connected = false;
   String? _reqState; // sent / pending / incoming
+  bool _circled = false;
 
   @override
   void initState() {
     super.initState();
     _load();
     _checkConn();
+    _loadCircle();
+  }
+
+  Future<void> _loadCircle() async {
+    try {
+      final r = await supabase.from('circles').select('member_id').eq('user_id', myId).eq('member_id', widget.uid);
+      if (mounted) setState(() => _circled = (r as List).isNotEmpty);
+    } catch (_) {}
+  }
+
+  Future<void> _toggleCircle() async {
+    final was = _circled;
+    setState(() => _circled = !was);
+    try {
+      if (was) {
+        await supabase.from('circles').delete().eq('user_id', myId).eq('member_id', widget.uid);
+      } else {
+        await supabase.from('circles').insert({'user_id': myId, 'member_id': widget.uid});
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => _circled = was);
+        _snack(context, '$e');
+      }
+    }
   }
 
   Future<void> _checkConn() async {
@@ -332,21 +359,31 @@ class _UserProfilePageState extends State<UserProfilePage> {
           ),
           if (widget.uid != myId) ...[
             const SizedBox(height: 14),
-            Center(
-              child: FilledButton.icon(
+            Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+              _circled
+                  ? FilledButton.icon(
+                      onPressed: _toggleCircle,
+                      icon: const Icon(Icons.check),
+                      label: m.Text(t('সার্কেলে আছে', 'Circled')))
+                  : OutlinedButton.icon(
+                      onPressed: _toggleCircle,
+                      icon: const Icon(Icons.group_add_outlined),
+                      label: m.Text(t('সার্কেলে যোগ করো', 'Add to Circle'))),
+              const SizedBox(width: 10),
+              FilledButton.icon(
                 onPressed: (_sending || (!_connected && (_reqState == 'sent' || _reqState == 'pending'))) ? null : _message,
                 icon: Icon(_connected
-                    ? Icons.check_circle
+                    ? Icons.chat_bubble_outline
                     : (_reqState == 'sent' || _reqState == 'pending')
                         ? Icons.hourglass_top
                         : Icons.mark_chat_unread_outlined),
                 label: m.Text(_connected
-                    ? t('কানেক্টেড', 'Connected')
+                    ? t('মেসেজ', 'Message')
                     : (_reqState == 'sent' || _reqState == 'pending')
                         ? t('রিকোয়েস্ট করা হয়েছে', 'Requested')
                         : t('মেসেজ রিকোয়েস্ট', 'Message request')),
               ),
-            ),
+            ]),
           ],
           const Divider(height: 28),
           m.Text(t('পোস্ট / স্ট্যাটাস', 'Posts / Status'),
@@ -419,10 +456,17 @@ class _PostActions extends StatefulWidget {
 }
 
 class _PostActionsState extends State<_PostActions> {
-  int _likes = 0, _comments = 0, _shares = 0;
-  bool _liked = false;
+  List<Map<String, dynamic>> _reacts = [];
+  int _comments = 0, _shares = 0;
 
   String get _id => widget.st['id'] as String;
+
+  String? get _mine {
+    for (final r in _reacts) {
+      if (r['user_id'] == myId) return r['emoji'] as String?;
+    }
+    return null;
+  }
 
   @override
   void initState() {
@@ -432,7 +476,7 @@ class _PostActionsState extends State<_PostActions> {
 
   Future<void> _load() async {
     try {
-      final r = await supabase.from('status_reactions').select('user_id').eq('status_id', _id);
+      final r = await supabase.from('status_reactions').select('user_id,emoji').eq('status_id', _id);
       final c = await supabase.from('status_comments').select('id').eq('status_id', _id);
       var sh = 0;
       try {
@@ -441,31 +485,53 @@ class _PostActionsState extends State<_PostActions> {
       } catch (_) {}
       if (!mounted) return;
       setState(() {
-        _likes = (r as List).length;
-        _liked = r.any((x) => x['user_id'] == myId);
+        _reacts = [for (final x in r as List) Map<String, dynamic>.from(x)];
         _comments = (c as List).length;
         _shares = sh;
       });
     } catch (_) {}
   }
 
-  Future<void> _like() async {
-    final was = _liked;
+  Future<void> _pick(String emoji) async {
+    final same = _mine == emoji;
     setState(() {
-      _liked = !was;
-      _likes += was ? -1 : 1;
+      _reacts.removeWhere((r) => r['user_id'] == myId);
+      if (!same) _reacts.add({'user_id': myId, 'emoji': emoji});
     });
     try {
-      if (was) {
+      if (same) {
         await supabase.from('status_reactions').delete().eq('status_id', _id).eq('user_id', myId);
       } else {
         await supabase
             .from('status_reactions')
-            .upsert({'status_id': _id, 'user_id': myId, 'emoji': '❤️'}, onConflict: 'status_id,user_id');
+            .upsert({'status_id': _id, 'user_id': myId, 'emoji': emoji}, onConflict: 'status_id,user_id');
+        notifyPost(toUser: widget.st['user_id'] as String, kind: 'react', statusId: _id, text: emoji);
       }
     } catch (_) {
       _load();
     }
+  }
+
+  void _picker() {
+    showModalBottomSheet(
+      context: context,
+      builder: (c) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [
+            for (final e in reactionSet)
+              InkWell(
+                borderRadius: BorderRadius.circular(20),
+                onTap: () {
+                  Navigator.pop(c);
+                  _pick(e);
+                },
+                child: Padding(padding: const EdgeInsets.all(8), child: m.Text(e, style: const TextStyle(fontSize: 30))),
+              ),
+          ]),
+        ),
+      ),
+    );
   }
 
   Future<void> _comment() async {
@@ -481,25 +547,42 @@ class _PostActionsState extends State<_PostActions> {
   @override
   Widget build(BuildContext context) {
     final dense = TextButton.styleFrom(visualDensity: VisualDensity.compact);
-    return Row(mainAxisAlignment: MainAxisAlignment.spaceAround, children: [
-      TextButton.icon(
-        style: dense,
-        onPressed: _like,
-        icon: Icon(_liked ? Icons.favorite : Icons.favorite_border, size: 20, color: _liked ? Colors.red : null),
-        label: m.Text('$_likes'),
-      ),
-      TextButton.icon(
-        style: dense,
-        onPressed: _comment,
-        icon: const Icon(Icons.mode_comment_outlined, size: 20),
-        label: m.Text('$_comments'),
-      ),
-      TextButton.icon(
-        style: dense,
-        onPressed: () => sharePostSheet(context, widget.st, onShared: _load),
-        icon: const Icon(Icons.share_outlined, size: 20),
-        label: m.Text('$_shares'),
-      ),
+    final cnt = <String, int>{};
+    for (final r in _reacts) {
+      final e = (r['emoji'] as String?) ?? '';
+      if (e.isNotEmpty) cnt[e] = (cnt[e] ?? 0) + 1;
+    }
+    final mine = _mine;
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      if (cnt.isNotEmpty)
+        Padding(
+          padding: const EdgeInsets.only(top: 6),
+          child: Wrap(spacing: 12, children: [
+            for (final e in cnt.keys) m.Text('$e ${cnt[e]}', style: const TextStyle(fontSize: 15)),
+          ]),
+        ),
+      Row(mainAxisAlignment: MainAxisAlignment.spaceAround, children: [
+        TextButton.icon(
+          style: dense,
+          onPressed: _picker,
+          icon: mine != null
+              ? m.Text(mine, style: const TextStyle(fontSize: 20))
+              : const Icon(Icons.add_reaction_outlined, size: 20),
+          label: m.Text('${_reacts.length}'),
+        ),
+        TextButton.icon(
+          style: dense,
+          onPressed: _comment,
+          icon: const Icon(Icons.mode_comment_outlined, size: 20),
+          label: m.Text('$_comments'),
+        ),
+        TextButton.icon(
+          style: dense,
+          onPressed: () => sharePostSheet(context, widget.st, onShared: _load),
+          icon: const Icon(Icons.share_outlined, size: 20),
+          label: m.Text('$_shares'),
+        ),
+      ]),
     ]);
   }
 }

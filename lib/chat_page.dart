@@ -1,3 +1,4 @@
+import 'app_extras.dart' show isVideoName, VideoPlayerPage;
 import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
@@ -926,15 +927,25 @@ class _Bubble extends StatelessWidget {
     } else if (path != null && kind == 'voice') {
       body = VoiceBubble(path: path, durationMs: (msg['duration_ms'] as num?)?.toInt() ?? 0, color: scheme.primary);
     } else if (path != null && kind == 'file') {
+      final isVid = isVideoName((msg['media_name'] ?? path).toString());
       body = InkWell(
         onTap: () async {
           try {
             final u = await signedUrl(path);
+            if (isVid) {
+              if (context.mounted) {
+                Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                        builder: (_) => VideoPlayerPage(url: u, title: (msg['media_name'] ?? 'Video').toString())));
+              }
+              return;
+            }
             await launchUrl(Uri.parse(u), mode: LaunchMode.externalApplication);
           } catch (_) {}
         },
         child: Row(mainAxisSize: MainAxisSize.min, children: [
-          Icon(Icons.insert_drive_file, size: 34, color: scheme.primary),
+          Icon(isVid ? Icons.play_circle_fill : Icons.insert_drive_file, size: 34, color: scheme.primary),
           const SizedBox(width: 8),
           Flexible(
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [

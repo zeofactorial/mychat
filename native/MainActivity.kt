@@ -33,6 +33,10 @@ class MainActivity : FlutterActivity() {
                     result.error("ERR", e.message, null)
                 }
             }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "mychat/app")
+            .setMethodCallHandler { call, result ->
+                if (call.method == "apkPath") result.success(applicationInfo.sourceDir) else result.notImplemented()
+            }
     }
 
     private fun arg(call: MethodCall, k: String): String = call.argument<String>(k) ?: ""

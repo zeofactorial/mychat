@@ -319,8 +319,12 @@ class Backup {
     }, <Map<String, dynamic>>[]);
     final reqs = await _safe(() => _pageAll((a, b) => _sb.from('chat_requests').select().range(a, b)),
         <Map<String, dynamic>>[]);
+    final pnotifs = await _safe(
+        () => _pageAll((a, b) => _sb.from('post_notifs').select().eq('to_user', u.id).range(a, b)),
+        <Map<String, dynamic>>[]);
     final data = jsonEncode({
       'version': 4,
+      'post_notifs': pnotifs,
       'conversations': convs,
       'chat_themes': themes,
       'group_meta': gm,
@@ -420,6 +424,13 @@ class Backup {
     final posts = await _upsertAll('statuses', mineOf('statuses'), 'id');
     await _upsertAll('status_comments', mineOf('status_comments'), 'id');
     await _upsertAll('status_reactions', mineOf('status_reactions'), 'status_id,user_id');
+    await _upsertAll(
+        'post_notifs',
+        [
+          for (final r in (d['post_notifs'] as List? ?? const []))
+            if ((r as Map)['to_user'] == u.id) Map<String, dynamic>.from(r)
+        ],
+        'id');
     // ---- চ্যাট থিম ও গ্রুপের ছবি/আকৃতি (যে চ্যাট এখনো আছে সেগুলোর) ----
     final th = d['chat_themes'];
     if (th is Map) {
