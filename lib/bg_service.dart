@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'dart:async';
 import 'dart:ui';
 
@@ -11,6 +12,7 @@ import 'main.dart' show localNotif;
 
 // অ্যাপ বন্ধ থাকলেও ইন্টারনেট থাকলে "অনলাইন" দেখানোর ব্যাকগ্রাউন্ড সার্ভিস
 Future<void> configureBgService() async {
+  if (kIsWeb) return;
   try {
     final android = localNotif.resolvePlatformSpecificImplementation<
         AndroidFlutterLocalNotificationsPlugin>();
@@ -42,6 +44,7 @@ Future<bool> bgOnlinePref() async {
 }
 
 Future<void> setBgOnline(bool on) async {
+  if (kIsWeb) return;
   final p = await SharedPreferences.getInstance();
   await p.setBool('bg_online_v2', on);
   try {
@@ -55,6 +58,7 @@ Future<void> setBgOnline(bool on) async {
 }
 
 Future<void> startBgIfEnabled() async {
+  if (kIsWeb) return;
   if (await bgOnlinePref()) {
     await setBgOnline(true);
   } else {
@@ -65,12 +69,14 @@ Future<void> startBgIfEnabled() async {
 
 // অ্যাপ সামনে আছে কি না, সার্ভিসকে জানানো (সামনে থাকলে কলের নোটিফিকেশন দেখাবে না)
 void bgSetFg(bool v) {
+  if (kIsWeb) return;
   try {
     FlutterBackgroundService().invoke('fg', {'v': v});
   } catch (_) {}
 }
 
 Future<void> stopBgOnline() async {
+  if (kIsWeb) return;
   try {
     FlutterBackgroundService().invoke('stop');
   } catch (_) {}

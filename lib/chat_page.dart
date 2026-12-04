@@ -1,3 +1,5 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
+import 'web_util.dart';
 import 'app_extras.dart' show isVideoName, VideoPlayerPage;
 import 'chat_media.dart';
 import 'dart:async';
@@ -316,9 +318,8 @@ class _ChatPageState extends State<ChatPage> {
         _snack(t('মাইক্রোফোনের অনুমতি দাও', 'Allow microphone permission'));
         return;
       }
-      final dir = await getTemporaryDirectory();
-      final path = '${dir.path}/v_${DateTime.now().millisecondsSinceEpoch}.m4a';
-      await _rec.start(const RecordConfig(encoder: AudioEncoder.aacLc), path: path);
+      final path = await recPath('v');
+      await _rec.start(recConfig(), path: path);
       _recSecs = 0;
       _recTimer?.cancel();
       _recTimer = Timer.periodic(const Duration(seconds: 1), (_) {
@@ -337,8 +338,8 @@ class _ChatPageState extends State<ChatPage> {
     try {
       final path = await _rec.stop();
       if (!send || path == null || secs < 1) return;
-      final bytes = await File(path).readAsBytes();
-      await _sendMedia(kind: 'voice', bytes: bytes, name: 'voice.m4a', ext: 'm4a', durationMs: secs * 1000);
+      final bytes = await recBytes(path);
+      await _sendMedia(kind: 'voice', bytes: bytes, name: 'voice.$recExt', ext: recExt, durationMs: secs * 1000);
     } catch (e) {
       _snack(t('ভয়েস পাঠানো যায়নি: $e', 'Could not send voice: $e'));
     }

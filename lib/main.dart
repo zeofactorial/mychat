@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:receive_sharing_intent/receive_sharing_intent.dart';
 import 'app_extras.dart';
 import 'dart:async';
@@ -38,8 +39,10 @@ Future<void> main() async {
   await loadUiPrefs();
   await loadLastRead();
   await Backup.init();
-  await initFcm();
-  await configureBgService();
+  if (!kIsWeb) {
+    await initFcm();
+    await configureBgService();
+  }
   Backup.autoIfDue();
   runApp(const MyChatApp());
 }
@@ -975,7 +978,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     if (state == AppLifecycleState.resumed) {
       _presence?.track({'uid': myId});
       bgSetFg(true);
-      localNotif.cancel(9001);
+      if (!kIsWeb) localNotif.cancel(9001);
       CallService.I.refresh();
       _loadConvs();
     } else if (state == AppLifecycleState.paused) {
@@ -1090,6 +1093,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       ReceiveSharingIntent.instance.reset();
     }
 
+    if (kIsWeb) return;
     try {
       ReceiveSharingIntent.instance.getInitialMedia().then(handle);
       _shareSub = ReceiveSharingIntent.instance.getMediaStream().listen(handle);

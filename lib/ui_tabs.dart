@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart' hide Text;
 import 'package:flutter/material.dart' as m show Text;
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
@@ -290,6 +291,7 @@ class _NotificationsPageState extends State<NotificationsPage> {
       profiles[myId]?['sound'] = key;
     } catch (_) {}
     final ch = 'msg_$key';
+    if (kIsWeb) return;
     await localNotif.show(
       9999,
       t('টেস্ট নোটিফিকেশন', 'Test notification'),

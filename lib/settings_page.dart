@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart' hide Text;
 import 'package:flutter/material.dart' as m show Text;
@@ -126,6 +127,7 @@ class _SettingsPageState extends State<SettingsPage> {
 
   Future<void> _test() async {
     final ch = 'msg_$_sound';
+    if (kIsWeb) return;
     await localNotif.show(
       9999,
       t('টেস্ট নোটিফিকেশন', 'Test notification'),

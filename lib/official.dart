@@ -1,3 +1,5 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
+import 'web_util.dart';
 import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
@@ -277,8 +279,7 @@ class _OfficialPageState extends State<OfficialPage> {
     try {
       if (!_recording) {
         if (!await _rec.hasPermission()) return;
-        final dir = await getTemporaryDirectory();
-        await _rec.start(const RecordConfig(encoder: AudioEncoder.aacLc), path: '${dir.path}/o_${DateTime.now().millisecondsSinceEpoch}.m4a');
+        await _rec.start(recConfig(), path: await recPath('o'));
         _recSecs = 0;
         _recT = Timer.periodic(const Duration(seconds: 1), (_) {
           if (mounted) setState(() => _recSecs++);
@@ -290,8 +291,8 @@ class _OfficialPageState extends State<OfficialPage> {
         final secs = _recSecs;
         setState(() => _recording = false);
         if (path == null || secs < 1) return;
-        final bytes = await File(path).readAsBytes();
-        await _sendMedia('voice', bytes, 'voice.m4a', 'm4a', ms: secs * 1000);
+        final bytes = await recBytes(path);
+        await _sendMedia('voice', bytes, 'voice.$recExt', recExt, ms: secs * 1000);
       }
     } catch (e) {
       setState(() => _recording = false);
