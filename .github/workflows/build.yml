@@ -184,7 +184,14 @@ jobs:
 
       - run: flutter pub get
 
-      - run: flutter build apk --release --split-per-abi
+      - name: Build APK (retry on network errors)
+        run: |
+          for i in 1 2 3; do
+            flutter build apk --release --split-per-abi && exit 0
+            echo "Build failed (attempt $i). Retrying in 60s..."
+            sleep 60
+          done
+          exit 1
 
       - uses: actions/upload-artifact@v4
         with:
