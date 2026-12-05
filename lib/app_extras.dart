@@ -1,3 +1,4 @@
+import 'web_push.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'dart:io';
 import 'package:http/http.dart' as http;
@@ -395,6 +396,7 @@ class AppDrawer extends StatelessWidget {
               ),
             ),
             if (!kIsWeb) _item(context, Icons.send_rounded, t('APK ফাইল শেয়ার করো', 'Share APK file'), () => shareApk(context)),
+            if (kIsWeb) _item(context, Icons.notifications_active_outlined, t('নোটিফিকেশন চালু করো', 'Enable notifications'), () => enableWebPush(context)),
             _item(context, Icons.settings_rounded, t('সেটিংস', 'Settings'), onSettings),
             _item(context, Icons.info_outline_rounded, t('MyChat সম্পর্কে', 'About MyChat'),
                 () => showAboutDialog(context: context, applicationName: 'MyChat', applicationVersion: '2.0.0')),

@@ -1,3 +1,4 @@
+import 'web_push.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:receive_sharing_intent/receive_sharing_intent.dart';
 import 'app_extras.dart';
@@ -835,6 +836,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     unreadTick.addListener(_loadUnread);
     _initWelcome();
+    if (kIsWeb) {
+      initWebPush();
+      final cq = Uri.base.queryParameters['c'];
+      if (cq != null && cq.isNotEmpty) {
+        Future.delayed(const Duration(milliseconds: 1500), () => openChatFromData({'conversation_id': cq}));
+      }
+    }
     _initShareIntent();
     _loadPins();
     _init();
