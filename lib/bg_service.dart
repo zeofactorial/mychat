@@ -128,6 +128,9 @@ Future<void> bgOnStart(ServiceInstance service) async {
             final video = pl is Map && pl['video'] == true;
             final callId = r['call_id']?.toString();
             final from = r['from_user']?.toString();
+            final ts = DateTime.tryParse('${r['created_at']}');
+            if (ts != null && DateTime.now().toUtc().difference(ts.toUtc()).inSeconds > 40) return;
+            if (callId != null && _ringed.contains(callId)) return; // একই কলের আবার-পাঠানো invite বা শেষ হওয়া কল
             await showIncomingCall(ln, name: name, video: video, callId: callId, from: from);
             // অ্যাপ সামনে না থাকলেও কলারের স্ক্রিনে "Ringing" দেখাতে রিং-সিগন্যাল পাঠাও
             if (callId != null && from != null && _ringed.add(callId)) {

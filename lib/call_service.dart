@@ -53,6 +53,7 @@ class CallService {
 
   RealtimeChannel? _my;
   CallSession? current;
+  final Set<String> _finished = {}; // শেষ হওয়া কল: পুরোনো invite আবার রিং করবে না
   final Map<String, List<Map<String, dynamic>>> _early = {}; // ইনভাইটের আগে আসা ICE
 
   /// লগইনের পর একবার চালাও: call_signals টেবিলে নিজের নামে আসা সিগন্যাল শোনে
@@ -125,6 +126,9 @@ class CallService {
       for (final r in rows) {
         final id = r['call_id'] as String;
         final kind = r['kind'];
+        if (_finished.contains(id) && current?.callId != id) continue;
+        final ts = DateTime.tryParse('${r['created_at']}');
+        if (kind == 'invite' && ts != null && DateTime.now().toUtc().difference(ts.toUtc()).inSeconds > 40) continue;
         final isEnd = kind == 'cancel' || kind == 'end' || kind == 'reject' || kind == 'busy';
         final m = Map<String, dynamic>.from(r);
         if (isEnd) {
@@ -156,7 +160,9 @@ class CallService {
   }
 
   void cleanup(String callId) {
-    supabase.from('call_signals').delete().eq('call_id', callId).then((_) {}, onError: (_) {});
+    Future.delayed(const Duration(seconds: 8), () {
+      supabase.from('call_signals').delete().eq('call_id', callId).then((_) {}, onError: (_) {});
+    });
   }
 
   void _onRow(Map<String, dynamic> r) {
@@ -165,6 +171,7 @@ class CallService {
     final type = d['type'];
     final id = d['callId'];
     if (id == null) return;
+    if (type == 'invite' && _finished.contains(id)) return;
     if (type == 'invite') {
       if (current?.callId == id) {
         if (current!.state.value == 'incoming') send(d['from'] as String, {'type': 'ringing', 'callId': id});
@@ -182,6 +189,7 @@ class CallService {
         isCaller: false,
       )..offer = {'sdp': d['sdp'], 'sdpType': d['sdpType']};
       current = s;
+      s.startEndWatch();
       send(s.peerId, {'type': 'ringing', 'callId': id});
       s.startRing();
       navKey.currentState?.push(MaterialPageRoute(fullscreenDialog: true, builder: (_) => CallPage(session: s)));
@@ -214,11 +222,14 @@ class CallService {
         isCaller: true,
         convId: convId);
     current = s;
+    s.startEndWatch();
     navKey.currentState?.push(MaterialPageRoute(fullscreenDialog: true, builder: (_) => CallPage(session: s)));
     s.startOutgoing();
   }
 
   void _clear(CallSession s) {
+    _finished.add(s.callId);
+    if (_finished.length > 50) _finished.remove(_finished.first);
     if (current == s) current = null;
     hideBar();
   }
@@ -643,12 +654,44 @@ class CallSession {
   }
 
   // ---------- শেষ করা ----------
-  /// আমি কাটলে
+  /// আমি কাটলে: স্ক্রিন সাথে সাথে বন্ধ, কিন্তু "end" সিগন্যাল নিশ্চিতভাবে পৌঁছানো পর্যন্ত ৩ বার চেষ্টা
   Future<void> end() async {
     if (_closed) return;
     final was = _connectedAt != null;
-    _send({'type': was ? 'end' : (isCaller ? 'cancel' : 'reject')});
+    final type = was ? 'end' : (isCaller ? 'cancel' : 'reject');
+    final sent = _sendReliably(type);
     await _finish(was ? 'ended' : (isCaller ? 'cancelled' : 'declined'));
+    await sent;
+  }
+
+  Future<void> _sendReliably(String type) async {
+    for (var i = 0; i < 3; i++) {
+      if (await _send({'type': type}) == null) return;
+      await Future.delayed(const Duration(milliseconds: 600));
+    }
+  }
+
+  Timer? _endWatch;
+
+  /// রিয়েলটাইম সিগন্যাল হারালেও: প্রতি ৩ সেকেন্ডে দেখে অন্য পাশ কল কেটেছে কি না
+  void startEndWatch() {
+    _endWatch?.cancel();
+    _endWatch = Timer.periodic(const Duration(seconds: 3), (_) async {
+      if (_closed) {
+        _endWatch?.cancel();
+        return;
+      }
+      try {
+        final rows = await supabase
+            .from('call_signals')
+            .select('kind')
+            .eq('call_id', callId)
+            .eq('to_user', myId)
+            .inFilter('kind', ['end', 'cancel', 'reject', 'busy'])
+            .limit(1);
+        if ((rows as List).isNotEmpty) handle({'type': rows.first['kind']});
+      } catch (_) {}
+    });
   }
 
   Future<void> _finish(String finalState) async {
@@ -662,6 +705,7 @@ class CallSession {
         ScaffoldMessenger.maybeOf(m)?.showSnackBar(SnackBar(content: m_text('${t('কল শুরু করা যায়নি', 'Could not start call')}: ${err ?? ''}')));
       }
     }
+    _endWatch?.cancel();
     _tick?.cancel();
     _resend?.cancel();
     _conn?.cancel();
