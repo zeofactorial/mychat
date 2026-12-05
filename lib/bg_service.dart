@@ -1,3 +1,4 @@
+import 'call_notify.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'dart:async';
 import 'dart:ui';
@@ -100,11 +101,9 @@ Future<void> bgOnStart(ServiceInstance service) async {
   // অ্যাপ বন্ধ থাকলেও (সার্ভিস চালু থাকলে) ইনকামিং কলের হেডস-আপ/ফুল-স্ক্রিন নোটিফিকেশন
   final ln = FlutterLocalNotificationsPlugin();
   try {
-    await ln.initialize(const InitializationSettings(android: AndroidInitializationSettings('@mipmap/ic_launcher')));
-    await ln
-        .resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>()
-        ?.createNotificationChannel(const AndroidNotificationChannel('incoming_call', 'Incoming calls',
-            importance: Importance.max));
+    await ln.initialize(const InitializationSettings(android: AndroidInitializationSettings('@mipmap/ic_launcher')),
+        onDidReceiveBackgroundNotificationResponse: callNotifAction);
+    await initCallChannel(ln);
   } catch (_) {}
   c
       .channel('bg-call-$uid')
@@ -118,27 +117,15 @@ Future<void> bgOnStart(ServiceInstance service) async {
             final r = p.newRecord;
             final kind = r['kind'];
             if (kind == 'cancel' || kind == 'end') {
-              await ln.cancel(9001);
+              await ln.cancel(kCallNotifId);
               return;
             }
             if (kind != 'invite' || appFg) return;
             final pl = r['payload'];
             final name = (pl is Map ? pl['name'] : null)?.toString() ?? 'MyChat';
             final video = pl is Map && pl['video'] == true;
-            await ln.show(
-              9001,
-              name,
-              video ? '🎥 Incoming video call' : '📞 Incoming voice call',
-              const NotificationDetails(
-                android: AndroidNotificationDetails('incoming_call', 'Incoming calls',
-                    importance: Importance.max,
-                    priority: Priority.high,
-                    category: AndroidNotificationCategory.call,
-                    fullScreenIntent: true,
-                    timeoutAfter: 40000,
-                    visibility: NotificationVisibility.public),
-              ),
-            );
+            await showIncomingCall(ln,
+                name: name, video: video, callId: r['call_id']?.toString(), from: r['from_user']?.toString());
           } catch (_) {}
         },
       )

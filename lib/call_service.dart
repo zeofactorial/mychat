@@ -44,6 +44,9 @@ String netLabel(String n) {
 
 String _fmt(int s) => '${(s ~/ 60).toString().padLeft(2, '0')}:${(s % 60).toString().padLeft(2, '0')}';
 
+/// নোটিফিকেশনের Accept চেপে অ্যাপ খুললে, এই কলটা নিজে থেকে রিসিভ হবে
+String? pendingAcceptCallId;
+
 class CallService {
   CallService._();
   static final CallService I = CallService._();
@@ -165,6 +168,12 @@ class CallService {
       navKey.currentState?.push(MaterialPageRoute(fullscreenDialog: true, builder: (_) => CallPage(session: s)));
       for (final e in _early.remove(id) ?? const <Map<String, dynamic>>[]) {
         s.handle(e);
+      }
+      if (pendingAcceptCallId == id) {
+        pendingAcceptCallId = null;
+        Future.delayed(const Duration(milliseconds: 400), () {
+          if (current == s && s.state.value == 'incoming') s.accept();
+        });
       }
       return;
     }

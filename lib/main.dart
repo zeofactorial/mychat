@@ -1,3 +1,4 @@
+import 'call_notify.dart';
 import 'web_push.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:receive_sharing_intent/receive_sharing_intent.dart';
@@ -133,6 +134,22 @@ Future<void> openChatFromData(Map<String, dynamic> data) async {
 // অ্যাপ বন্ধ/ব্যাকগ্রাউন্ডে সার্ভার শুধু data পাঠালে (notification ছাড়া) এখানে বড় টেক্সট-বক্সের মতো হেডস-আপ পপআপ দেখায়
 @pragma('vm:entry-point')
 Future<void> fcmBackgroundHandler(RemoteMessage msg) async {
+  final type = msg.data['type']?.toString();
+  if (type == 'call' || type == 'call_end') {
+    final lnc = FlutterLocalNotificationsPlugin();
+    await lnc.initialize(const InitializationSettings(android: AndroidInitializationSettings('@mipmap/ic_launcher')),
+        onDidReceiveBackgroundNotificationResponse: callNotifAction);
+    if (type == 'call_end') {
+      await lnc.cancel(kCallNotifId);
+    } else {
+      await showIncomingCall(lnc,
+          name: msg.data['title']?.toString() ?? 'MyChat',
+          video: msg.data['video']?.toString() == 'true',
+          callId: msg.data['call_id']?.toString(),
+          from: msg.data['from']?.toString());
+    }
+    return;
+  }
   if (msg.notification != null) return; // এটা সিস্টেম নিজেই দেখায়
   final title = msg.data['title']?.toString() ?? 'MyChat';
   final body = msg.data['body']?.toString() ?? '';
@@ -164,9 +181,15 @@ Future<void> initFcm() async {
         final pl = r.payload;
         if (pl == null || pl.isEmpty) return;
         try {
-          openChatFromData(Map<String, dynamic>.from(jsonDecode(pl) as Map));
+          final mp = Map<String, dynamic>.from(jsonDecode(pl) as Map);
+          if (mp['type'] == 'call') {
+            if (r.actionId == 'accept') pendingAcceptCallId = mp['call_id']?.toString();
+            return;
+          }
+          openChatFromData(mp);
         } catch (_) {}
       },
+      onDidReceiveBackgroundNotificationResponse: callNotifAction,
     );
     FirebaseMessaging.onBackgroundMessage(fcmBackgroundHandler);
     final android = localNotif.resolvePlatformSpecificImplementation<
@@ -183,6 +206,8 @@ Future<void> initFcm() async {
     }
     // অ্যাপ খোলা থাকলে নোটিফিকেশন নিজে দেখাতে হয়
     FirebaseMessaging.onMessage.listen((msg) {
+      final mt = msg.data['type']?.toString();
+      if (mt == 'call' || mt == 'call_end') return; // অ্যাপ খোলা থাকলে কল নিজের স্ক্রিনেই আসে, আলাদা পপআপ নয়
       final n = msg.notification;
       final nTitle = n?.title ?? msg.data['title']?.toString();
       final nBody = n?.body ?? msg.data['body']?.toString();
@@ -220,7 +245,12 @@ Future<void> initFcm() async {
         final d = await localNotif.getNotificationAppLaunchDetails();
         final pl = d?.notificationResponse?.payload;
         if (d?.didNotificationLaunchApp == true && pl != null && pl.isNotEmpty) {
-          openChatFromData(Map<String, dynamic>.from(jsonDecode(pl) as Map));
+          final mp = Map<String, dynamic>.from(jsonDecode(pl) as Map);
+          if (mp['type'] == 'call') {
+            if (d?.notificationResponse?.actionId == 'accept') pendingAcceptCallId = mp['call_id']?.toString();
+          } else {
+            openChatFromData(mp);
+          }
         }
       } catch (_) {}
     });
