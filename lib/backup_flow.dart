@@ -17,6 +17,8 @@ class BackupBar extends StatefulWidget {
   State<BackupBar> createState() => _BackupBarState();
 }
 
+bool _askedThisRun = false;
+
 String _mb(int b) => b >= 10 * 1048576 ? '${(b / 1048576).toStringAsFixed(1)} MB' : '${(b / 1048576).toStringAsFixed(2)} MB';
 
 Future<void> markBackupDone() async {
@@ -52,6 +54,15 @@ class _BackupBarState extends State<BackupBar> {
       _bytes = (r['bytes'] as int?) ?? 0;
       _email = r['email'] as String?;
     });
+    // নতুন অ্যাকাউন্ট (বা ব্যাকআপ নেই): স্ক্রিনের মাঝখানে পপআপ, এক ক্লিকে ব্যাকআপ চালু
+    if (_s == 'none' && !_askedThisRun) {
+      _askedThisRun = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) async {
+        if (!mounted) return;
+        final ok = await showBackupDialog(context);
+        if (ok == true) _check();
+      });
+    }
   }
 
   Future<void> _open(bool restore) async {
@@ -102,36 +113,27 @@ class _BackupBarState extends State<BackupBar> {
             button: t('রেস্টোর', 'Restore'),
             onTap: () => _open(true));
       case 'none':
-        return _card(context,
-            icon: Icons.backup_outlined,
-            title: t('ব্যাকআপ করা জরুরি', 'Backup is required'),
-            sub: t('না করলে ফোন বদলালে বা অ্যাপ মুছলে চ্যাট ফেরত পাবে না', "Without it you can't get your chats back after changing phone or reinstalling"),
-            button: t('ব্যাকআপ', 'Backup'),
-            warn: true,
-            onTap: () => _open(false));
       case 'done':
-        return Padding(
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-          child: Row(children: [
-            Expanded(
-              child: m.Text(
-                _last == null
-                    ? t('ব্যাকআপ চালু আছে', 'Backup is on')
-                    : '${t('শেষ ব্যাকআপ', 'Last backup')}: ${DateTime.fromMillisecondsSinceEpoch(_last!).toString().substring(0, 16)}',
-                style: TextStyle(fontSize: 12, color: Theme.of(context).hintColor),
-              ),
-            ),
-            TextButton.icon(
-              onPressed: () => _open(false),
-              icon: const Icon(Icons.cloud_upload_outlined, size: 18),
-              label: m.Text(t('ব্যাকআপ', 'Backup')),
-            ),
-          ]),
-        );
       default:
         return const SizedBox.shrink();
     }
   }
+}
+
+Future<bool?> showBackupDialog(BuildContext context) async {
+  final email = await Backup.savedEmail();
+  if (!context.mounted) return null;
+  return showDialog<bool>(
+    context: context,
+    barrierDismissible: false,
+    builder: (_) => Dialog(
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+      child: Padding(
+        padding: const EdgeInsets.only(top: 20),
+        child: _BackupSheet(restore: false, email: email, dialog: true),
+      ),
+    ),
+  );
 }
 
 Future<bool?> showBackupSheet(BuildContext context, {required bool restore}) async {
@@ -148,7 +150,8 @@ Future<bool?> showBackupSheet(BuildContext context, {required bool restore}) asy
 class _BackupSheet extends StatefulWidget {
   final bool restore;
   final String? email;
-  const _BackupSheet({required this.restore, this.email});
+  final bool dialog;
+  const _BackupSheet({required this.restore, this.email, this.dialog = false});
 
   @override
   State<_BackupSheet> createState() => _BackupSheetState();
@@ -282,6 +285,13 @@ class _BackupSheetState extends State<_BackupSheet> {
                       : t('এখনই ব্যাকআপ নাও', 'Back up now')),
             ),
           ),
+          if (widget.dialog)
+            Center(
+              child: TextButton(
+                onPressed: _busy ? null : () => Navigator.pop(context, false),
+                child: m.Text(t('এখন না', 'Not now')),
+              ),
+            ),
         ]),
       ),
     );
