@@ -147,7 +147,7 @@ Future<void> fcmBackgroundHandler(RemoteMessage msg) async {
           name: msg.data['title']?.toString() ?? 'MyChat',
           video: msg.data['video']?.toString() == 'true',
           callId: msg.data['call_id']?.toString(),
-          from: msg.data['from']?.toString());
+          from: (msg.data['caller'] ?? msg.data['from'])?.toString());
     }
     return;
   }
