@@ -147,7 +147,17 @@ class _RequestsPageState extends State<RequestsPage> {
                     : (_cOut.contains(r['to_user'])
                         ? t('সার্কেল রিকোয়েস্ট, অপেক্ষায়', 'Circle request, pending')
                         : t('অপেক্ষায় আছে', 'Pending'))),
-            trailing: Icon(
+            trailing: r['status'] == 'pending'
+                ? IconButton(
+                    icon: const Icon(Icons.close),
+                    tooltip: t('ক্যান্সেল', 'Cancel'),
+                    onPressed: () async {
+                      try {
+                        await supabase.rpc('cancel_circle', params: {'other': r['to_user']});
+                      } catch (_) {}
+                      _load();
+                    })
+                : Icon(
               r['status'] == 'accepted'
                   ? Icons.check_circle
                   : r['status'] == 'declined'

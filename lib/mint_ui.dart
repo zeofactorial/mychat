@@ -23,6 +23,8 @@ class _MintPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size s) {
     // নরম গ্রেডিয়েন্ট গ্লো (ওপরে বাঁয়ে ও নিচে ডানে)
+    // سادا-কালো ডিজাইন: কোনো রঙিন গ্লো নেই
+    // ignore: unused_element
     void glow(Offset o, double r, int alpha) {
       canvas.drawCircle(
           o,
@@ -32,8 +34,6 @@ class _MintPainter extends CustomPainter {
                 .createShader(Rect.fromCircle(center: o, radius: r)));
     }
 
-    glow(Offset(s.width * .1, -20), s.width * .75, 46);
-    glow(Offset(s.width * .95, s.height * .92), s.width * .8, 34);
   }
 }
 

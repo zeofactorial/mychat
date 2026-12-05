@@ -205,6 +205,7 @@ class _UserProfilePageState extends State<UserProfilePage> {
   bool _connected = false;
   String? _reqState; // sent / pending / incoming
   bool _circled = false;
+  List<String> _common = [];
 
   @override
   void initState() {
@@ -212,6 +213,74 @@ class _UserProfilePageState extends State<UserProfilePage> {
     _load();
     _checkConn();
     _loadCircle();
+    _loadCommon();
+  }
+
+  Future<void> _loadCommon() async {
+    if (widget.uid == myId) return;
+    try {
+      final r = await supabase.rpc('common_circle', params: {'other': widget.uid});
+      if (mounted) setState(() => _common = [for (final x in (r as List)) (x is Map ? x.values.first : x).toString()]);
+    } catch (_) {}
+  }
+
+  Future<void> _cancelCircle() async {
+    final ok = await showDialog<bool>(
+        context: context,
+        builder: (c) => AlertDialog(
+              title: m.Text(_connected ? t('সার্কেল থেকে সরাবে?', 'Remove from Circle?') : t('রিকোয়েস্ট ক্যান্সেল করবে?', 'Cancel request?')),
+              actions: [
+                TextButton(onPressed: () => Navigator.pop(c, false), child: m.Text(t('না', 'No'))),
+                TextButton(onPressed: () => Navigator.pop(c, true), child: m.Text(t('হ্যাঁ', 'Yes'))),
+              ],
+            ));
+    if (ok != true) return;
+    try {
+      await supabase.rpc('cancel_circle', params: {'other': widget.uid});
+    } catch (e) {
+      _snack(context, '$e');
+    }
+    await _loadCircle();
+    await _checkConn();
+    _loadCommon();
+  }
+
+  /// সরাসরি মেসেজ: কানেক্টেড হলে চ্যাট খোলে; না হলে লেখাটা মেসেজ রিকোয়েস্ট হয়ে সামনের জনের চ্যাট লিস্টে যায়
+  Future<void> _directMessage() async {
+    if (_connected) return _message();
+    final ctrl = TextEditingController();
+    final txt = await showDialog<String>(
+        context: context,
+        builder: (c) => AlertDialog(
+              title: m.Text(t('মেসেজ পাঠাও', 'Send a message')),
+              content: TextField(
+                  controller: ctrl,
+                  autofocus: true,
+                  maxLines: 4,
+                  minLines: 1,
+                  decoration: InputDecoration(hintText: t('মেসেজ লেখো...', 'Write a message...'))),
+              actions: [
+                TextButton(onPressed: () => Navigator.pop(c), child: m.Text(t('বাতিল', 'Cancel'))),
+                TextButton(onPressed: () => Navigator.pop(c, ctrl.text.trim()), child: m.Text(t('পাঠাও', 'Send'))),
+              ],
+            ));
+    if (txt == null || txt.isEmpty) return;
+    setState(() => _sending = true);
+    try {
+      final res = await supabase.rpc('send_chat_request', params: {'other': widget.uid});
+      if (res == 'accepted') {
+        await _message();
+      } else if (res == 'incoming') {
+        _snack(context, t('সে তোমাকে রিকোয়েস্ট পাঠিয়েছে, চ্যাট লিস্টে গিয়ে গ্রহণ করো।', 'They already sent you a request. Accept it in your chat list.'));
+      } else {
+        await supabase.rpc('set_request_message', params: {'other': widget.uid, 'msg': txt});
+        if (mounted) setState(() => _reqState = res as String);
+        _snack(context, t('মেসেজ রিকোয়েস্ট পাঠানো হয়েছে', 'Message request sent'));
+      }
+    } catch (e) {
+      _snack(context, '$e');
+    }
+    if (mounted) setState(() => _sending = false);
   }
 
   Future<void> _loadCircle() async {
@@ -383,35 +452,38 @@ class _UserProfilePageState extends State<UserProfilePage> {
           if (widget.uid != myId) ...[
             const SizedBox(height: 14),
             Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-              if (_connected && _circled) ...[
-                FilledButton.tonalIcon(
-                    onPressed: null,
-                    icon: const Icon(Icons.check),
-                    label: m.Text(t('সার্কেলে আছে', 'Circled'))),
+              if (_circled && _reqState != 'incoming') ...[
+                OutlinedButton.icon(
+                    onPressed: _sending ? null : _cancelCircle,
+                    icon: Icon(_connected ? Icons.check : Icons.hourglass_top),
+                    label: m.Text(_connected ? t('সার্কেলে আছে', 'Circled') : t('রিকোয়েস্ট ক্যান্সেল', 'Cancel request'))),
                 const SizedBox(width: 10),
-              ] else if (!_connected && _reqState == null) ...[
+              ] else if (!_circled && _reqState != 'incoming') ...[
                 OutlinedButton.icon(
                     onPressed: _sending ? null : _addCircle,
                     icon: const Icon(Icons.group_add_outlined),
                     label: m.Text(t('সার্কেলে যোগ করো', 'Add to Circle'))),
                 const SizedBox(width: 10),
               ],
-              if (!_connected && (_reqState == 'sent' || _reqState == 'pending')) ...[
-                FilledButton.tonalIcon(
-                    onPressed: null,
-                    icon: const Icon(Icons.hourglass_top),
-                    label: m.Text(_circled ? t('সার্কেল রিকোয়েস্ট', 'Circle requested') : t('রিকোয়েস্ট করা হয়েছে', 'Requested'))),
-                const SizedBox(width: 10),
-              ],
               FilledButton.icon(
-                onPressed: _sending
-                    ? null
-                    : (!_connected && (_reqState == 'sent' || _reqState == 'pending'))
-                        ? _openChat
-                        : _message,
-                icon: Icon(_connected || (_reqState != null && !_circled) ? Icons.chat_bubble_outline : Icons.mark_chat_unread_outlined),
-                label: m.Text(_connected || (_reqState != null && !_circled) ? t('মেসেজ', 'Message') : t('মেসেজ রিকোয়েস্ট', 'Message request')),
+                onPressed: _sending ? null : _directMessage,
+                icon: const Icon(Icons.chat_bubble_outline),
+                label: m.Text(t('মেসেজ', 'Message')),
               ),
+            ]),
+          ],
+          if (_common.isNotEmpty) ...[
+            const SizedBox(height: 14),
+            m.Text(t('কমন সার্কেল (${_common.length})', 'Common circle (${_common.length})'),
+                style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+            const SizedBox(height: 8),
+            Wrap(spacing: 10, runSpacing: 10, children: [
+              for (final id in _common)
+                InkWell(
+                  borderRadius: BorderRadius.circular(30),
+                  onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => UserProfilePage(uid: id))),
+                  child: Avatar(nameOf(id), uid: id, radius: 22),
+                ),
             ]),
           ],
           const Divider(height: 28),

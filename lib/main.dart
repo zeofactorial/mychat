@@ -36,6 +36,7 @@ import 'settings_page.dart';
 import 'themes.dart';
 import 'ui_tabs.dart';
 import 'widgets.dart';
+import 'user_profile_page.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -1131,6 +1132,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       });
       LocalCache.write('convs_$myId', _convs);
       loadGroupMeta();
+      _loadCircleAndReqs();
     } catch (e) {
       if (mounted) setState(() => _loading = false);
     }
@@ -1398,56 +1400,80 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     );
   }
 
+  Set<String> _circleIds = {};
+  List<Map<String, dynamic>> _msgReqs = [];
+
+  Future<void> _loadCircleAndReqs() async {
+    try {
+      final r = await supabase.rpc('my_circle');
+      _circleIds = {for (final x in (r as List)) (x is Map ? x.values.first : x).toString()};
+    } catch (_) {}
+    try {
+      final rows = await supabase
+          .from('chat_requests')
+          .select()
+          .eq('to_user', myId)
+          .eq('status', 'pending')
+          .order('created_at', ascending: false);
+      _msgReqs = [for (final x in rows) Map<String, dynamic>.from(x)];
+    } catch (_) {}
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _answerReq(Map<String, dynamic> r, bool ok) async {
+    try {
+      if (ok) {
+        await supabase.rpc('accept_request_deliver', params: {'rid': '${r['id']}'});
+      } else {
+        await supabase.rpc('decline_chat_request', params: {'rid': r['id']});
+      }
+    } catch (_) {}
+    await _loadCircleAndReqs();
+    _loadConvs();
+  }
+
+  Widget _reqTile(Map<String, dynamic> r) {
+    final uid = r['from_user'] as String;
+    final msg = (r['first_message'] ?? '').toString().trim();
+    return ListTile(
+      leading: Avatar(nameOf(uid), uid: uid),
+      title: m.Text(nameOf(uid)),
+      subtitle: m.Text(msg.isEmpty ? t('সার্কেল রিকোয়েস্ট', 'Circle request') : '${t('মেসেজ রিকোয়েস্ট', 'Message request')}: $msg',
+          maxLines: 1, overflow: TextOverflow.ellipsis),
+      onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => UserProfilePage(uid: uid))),
+      trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+        IconButton(icon: const Icon(Icons.close), onPressed: () => _answerReq(r, false)),
+        IconButton(icon: const Icon(Icons.check_circle), onPressed: () => _answerReq(r, true)),
+      ]),
+    );
+  }
+
+  /// সার্কেলের যারা এখন অনলাইনে, শুধু তাদের আইডি (নিজের শেপ অনুযায়ী)
   Widget _onlineCard() {
     return ValueListenableBuilder<Set<String>>(
       valueListenable: onlineUsers,
       builder: (context, online, _) {
         final others = profiles.values
-            .where((p) => p['id'] != myId && online.contains(p['id']))
+            .where((p) => p['id'] != myId && online.contains(p['id']) && _circleIds.contains(p['id']))
             .toList()
           ..sort((a, b) => (a['username'] as String).compareTo(b['username'] as String));
-        return Container(
-          margin: const EdgeInsets.fromLTRB(16, 14, 16, 0),
-          padding: const EdgeInsets.all(14),
-          decoration: BoxDecoration(
-              gradient: LinearGradient(colors: [softPrimary(context), softPrimary(context).withAlpha(120)]),
-              borderRadius: BorderRadius.circular(26)),
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            InkWell(
-              onTap: others.isEmpty ? null : () => _onlineSheet(others),
-              child: Row(children: [
-                Container(
-                    width: 11,
-                    height: 11,
-                    margin: const EdgeInsets.only(right: 8),
-                    decoration: const BoxDecoration(color: Color(0xFF22C55E), shape: BoxShape.circle)),
-                Expanded(
-                  child: m.Text('${t('এখন অনলাইনে', 'Online Now')} • ${others.length}',
-                      style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+        if (others.isEmpty) return const SizedBox.shrink();
+        return Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+          child: SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(children: [
+              for (final p in others)
+                Padding(
+                  padding: const EdgeInsets.only(right: 12),
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(30),
+                    onTap: () => _startOrRequest(p['id'] as String),
+                    child: Avatar(p['username'] as String, uid: p['id'] as String, online: true, radius: 26),
+                  ),
                 ),
-                const Icon(Icons.chevron_right),
-              ]),
-            ),
-            const SizedBox(height: 10),
-            if (others.isEmpty)
-              m.Text(t('এখন কেউ অনলাইনে নেই', 'Nobody is online right now'),
-                  style: TextStyle(color: Theme.of(context).hintColor))
-            else
-              SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: Row(children: [
-                  for (final p in others)
-                    Padding(
-                      padding: const EdgeInsets.only(right: 12),
-                      child: InkWell(
-                        borderRadius: BorderRadius.circular(30),
-                        onTap: () => _startOrRequest(p['id'] as String),
-                        child: Avatar(p['username'] as String, uid: p['id'] as String, online: true, radius: 26),
-                      ),
-                    ),
-                ]),
-              ),
-          ]),
+            ]),
+          ),
         );
       },
     );
@@ -1492,7 +1518,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 child: const Icon(Icons.notifications_none),
               ),
             ),
-            IconButton(icon: const Icon(Icons.search), onPressed: _search),
             PopupMenuButton<String>(
               onSelected: (v) {
                 if (v == 'group') _newGroup();
@@ -1506,20 +1531,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           ]),
           const BackupBar(),
           if (_welcome) const WelcomeCard(),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
-            child: TextField(
-              onChanged: (v) => setState(() => _q = v),
-              decoration: InputDecoration(
-                hintText: t('চ্যাট খোঁজো...', 'Search chats...'),
-                prefixIcon: const Icon(Icons.search),
-                filled: true,
-                fillColor: cardBg(context),
-                contentPadding: const EdgeInsets.symmetric(vertical: 14),
-                border: OutlineInputBorder(borderRadius: BorderRadius.circular(30), borderSide: BorderSide.none),
-              ),
-            ),
-          ),
           _onlineCard(),
           if (q.isEmpty || 'mychat'.contains(q)) const OfficialTile(),
           if (q.isEmpty || 'mychat ai'.contains(q)) const AiChatTile(),
@@ -1528,7 +1539,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             for (final c in pinned) _tile(c),
           ],
           _sectionHeader(Icons.access_time, t('সাম্প্রতিক চ্যাট', 'Recent Chats')),
-          if (recent.isEmpty)
+          for (final r in _msgReqs) _reqTile(r),
+          if (recent.isEmpty && _msgReqs.isEmpty)
             EmptyArt(
                 icon: Icons.chat_bubble_rounded,
                 title: t('এখনো কোনো চ্যাট নেই', 'No chats yet'),
@@ -1587,7 +1599,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           ]),
         )]),
         floatingActionButton: _tab == 0
-            ? FloatingActionButton(onPressed: _search, child: const Icon(Icons.edit))
+            ? FloatingActionButton(onPressed: _search, child: const Icon(Icons.add))
             : _tab == 1
                 ? FloatingActionButton(onPressed: _newGroup, child: const Icon(Icons.group_add))
                 : null,
