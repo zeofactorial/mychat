@@ -1,6 +1,7 @@
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart' hide Text;
+import 'package:flutter/material.dart' as m show Text;
 
 import 'i18n.dart';
 import 'main.dart';
@@ -66,7 +67,7 @@ Future<void> enableWebPush(BuildContext context) async {
   final msg = ScaffoldMessenger.of(context);
   final ok = await initWebPush(ask: true);
   msg.showSnackBar(SnackBar(
-      content: Text(ok
+      content: m.Text(ok
           ? t('নোটিফিকেশন চালু হয়েছে', 'Notifications enabled')
           : webPushConfigured
               ? t('অনুমতি দেওয়া হয়নি। ব্রাউজার/ফোনের সেটিংসে নোটিফিকেশন Allow করো।', 'Permission not granted. Allow notifications in browser/phone settings.')
