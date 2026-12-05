@@ -20,6 +20,7 @@ import 'bg_service.dart';
 import 'call_service.dart';
 import 'chat_page.dart';
 import 'backup.dart';
+import 'local_cache.dart';
 import 'mint_ui.dart';
 import 'backup_flow.dart';
 import 'official.dart';
@@ -316,33 +317,52 @@ Future<void> doLogout() async {
     }
   } catch (_) {}
   await Backup.reset();
+  await LocalCache.clearAll();
   await Official.stop();
   await supabase.auth.signOut();
 }
 
+/// ফোনের ক্যাশ থেকে প্রোফাইল তালিকা সাথে সাথে তোলে (নেটওয়ার্ক ছাড়াই)
+Future<void> loadProfilesFromCache() async {
+  final uid = supabase.auth.currentUser?.id;
+  if (uid == null) return;
+  final c = await LocalCache.read('profiles_$uid');
+  if (c is Map && profiles.isEmpty) {
+    profiles = {for (final e in c.entries) e.key as String: Map<String, dynamic>.from(e.value as Map)};
+  }
+}
+
 Future<void> loadProfiles() async {
-  final rows = await supabase.from('profiles').select('id,username,last_seen,sound,avatar_url,shape');
-  profiles = {
-    for (final r in rows) r['id'] as String: Map<String, dynamic>.from(r)
+  // চারটা অনুরোধ একসাথে (আগে একটার পর একটা চলত)
+  Future<List<dynamic>?> opt(String cols) async {
+    try {
+      return await supabase.from('profiles').select(cols);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  final res = await Future.wait<List<dynamic>?>([
+    supabase.from('profiles').select('id,username,last_seen,sound,avatar_url,shape'),
+    opt('id,locked'),
+    opt('id,avatar_public'),
+    opt('id,status'),
+  ]);
+  final fresh = <String, Map<String, dynamic>>{
+    for (final r in res[0]!) r['id'] as String: Map<String, dynamic>.from(r as Map)
   };
-  try {
-    final lk = await supabase.from('profiles').select('id,locked');
-    for (final r in lk) {
-      profiles[r['id'] as String]?['locked'] = r['locked'];
+  for (var i = 1; i < res.length; i++) {
+    for (final r in res[i] ?? const []) {
+      final row = fresh[r['id']];
+      if (row == null) continue;
+      (r as Map).forEach((k, v) {
+        if (k != 'id') row[k as String] = v;
+      });
     }
-  } catch (_) {}
-  try {
-    final ap = await supabase.from('profiles').select('id,avatar_public');
-    for (final r in ap) {
-      profiles[r['id'] as String]?['avatar_public'] = r['avatar_public'];
-    }
-  } catch (_) {}
-  try {
-    final st = await supabase.from('profiles').select('id,status');
-    for (final r in st) {
-      profiles[r['id'] as String]?['status'] = r['status'];
-    }
-  } catch (_) {}
+  }
+  profiles = fresh;
+  final uid = supabase.auth.currentUser?.id;
+  if (uid != null) LocalCache.write('profiles_$uid', profiles);
 }
 
 String nameOf(String? id) => (profiles[id]?['username'] as String?) ?? t('ইউজার', 'User');
@@ -880,16 +900,26 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   Future<void> _init() async {
+    // ১) ফোনে জমা থাকা প্রোফাইল ও চ্যাট লিস্ট সাথে সাথে দেখাও
     try {
-      await loadProfiles();
+      await loadProfilesFromCache();
+      final c = await LocalCache.read('convs_$myId');
+      if (c is List && c.isNotEmpty && _convs.isEmpty) {
+        _convs = c.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+        _loading = false;
+      }
     } catch (_) {}
     if (mounted) setState(() {});
+    // ২) নতুন তথ্য পেছনে আসতে থাকবে, স্ক্রিন আটকাবে না
     _setupPush();
     _joinPresence();
     _watchMessages();
     _watchRequests();
     CallService.I.start();
     Official.init();
+    loadProfiles().then((_) {
+      if (mounted) setState(() {});
+    }).catchError((_) {});
     await _loadConvs();
     _touchSeen();
     startBgIfEnabled();
@@ -1098,6 +1128,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             (rows as List).map((e) => Map<String, dynamic>.from(e)));
         _loading = false;
       });
+      LocalCache.write('convs_$myId', _convs);
       loadGroupMeta();
     } catch (e) {
       if (mounted) setState(() => _loading = false);

@@ -1,3 +1,4 @@
+import 'local_cache.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'web_util.dart';
 import 'app_extras.dart' show isVideoName, VideoPlayerPage;
@@ -98,10 +99,29 @@ class _ChatPageState extends State<ChatPage> {
   int _lastUnreadMarked = -1;
   int? _wpShared; // দুজনের জন্য শেয়ারড থিম
   Timer? _wpTimer;
+  List<Map<String, dynamic>>? _cachedMsgs; // ফোনে জমা মেসেজ: স্ক্রিন খোলামাত্র দেখায়
+  String _lastSaved = '';
+
+  String get _cacheKey => 'msgs_${supabase.auth.currentUser?.id}_${widget.conversationId}';
+
+  Future<void> _loadCachedMsgs() async {
+    final c = await LocalCache.read(_cacheKey);
+    if (c is List && mounted && _cachedMsgs == null) {
+      setState(() => _cachedMsgs = c.map((e) => Map<String, dynamic>.from(e as Map)).toList());
+    }
+  }
+
+  void _saveMsgs(List<Map<String, dynamic>> msgs) {
+    final sig = '${msgs.length}|${msgs.isEmpty ? '' : '${msgs.first['id']}${msgs.first['content']}${msgs.first['deleted']}'}';
+    if (sig == _lastSaved) return;
+    _lastSaved = sig;
+    LocalCache.write(_cacheKey, msgs);
+  }
 
   @override
   void initState() {
     super.initState();
+    _loadCachedMsgs();
     openConversationId = widget.conversationId;
     _stream = supabase
         .from('messages')
@@ -863,11 +883,13 @@ class _ChatPageState extends State<ChatPage> {
               child: StreamBuilder<List<Map<String, dynamic>>>(
                 stream: _stream,
                 builder: (context, snapshot) {
-                  if (snapshot.hasError) {
+                  final live = snapshot.data;
+                  if (live != null) _saveMsgs(live);
+                  if (snapshot.hasError && live == null && _cachedMsgs == null) {
                     return Center(child: m.Text('${t('এরর', 'Error')}: ${snapshot.error}'));
                   }
-                  if (!snapshot.hasData) return const Center(child: CircularProgressIndicator());
-                  final messages = snapshot.data!;
+                  final messages = live ?? _cachedMsgs;
+                  if (messages == null) return const Center(child: CircularProgressIndicator());
                   WidgetsBinding.instance.addPostFrameCallback((_) => _markRead(messages));
                   if (messages.isEmpty) {
                     return Center(
