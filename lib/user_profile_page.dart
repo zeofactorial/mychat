@@ -409,8 +409,8 @@ class _UserProfilePageState extends State<UserProfilePage> {
                     : (!_connected && (_reqState == 'sent' || _reqState == 'pending'))
                         ? _openChat
                         : _message,
-                icon: Icon(_connected || _reqState != null ? Icons.chat_bubble_outline : Icons.mark_chat_unread_outlined),
-                label: m.Text(_connected || _reqState != null ? t('মেসেজ', 'Message') : t('মেসেজ রিকোয়েস্ট', 'Message request')),
+                icon: Icon(_connected || (_reqState != null && !_circled) ? Icons.chat_bubble_outline : Icons.mark_chat_unread_outlined),
+                label: m.Text(_connected || (_reqState != null && !_circled) ? t('মেসেজ', 'Message') : t('মেসেজ রিকোয়েস্ট', 'Message request')),
               ),
             ]),
           ],

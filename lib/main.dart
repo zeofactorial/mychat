@@ -38,6 +38,12 @@ Future<void> main() async {
   await loadSettings();
   await loadUiPrefs();
   await loadLastRead();
+  // লগআউট হলে ওয়েলকাম কার্ড আবার (শুধু পরের লগইনে একবার) দেখাবে
+  supabase.auth.onAuthStateChange.listen((d) {
+    if (d.event == AuthChangeEvent.signedOut) {
+      SharedPreferences.getInstance().then((p) => p.remove('welcome_done'));
+    }
+  });
   await Backup.init();
   if (!kIsWeb) {
     await initFcm();
@@ -828,6 +834,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     unreadTick.addListener(_loadUnread);
+    _initWelcome();
     _initShareIntent();
     _loadPins();
     _init();
@@ -1014,10 +1021,34 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     } catch (_) {}
   }
 
+  bool _welcome = false;
+
+  Future<void> _initWelcome() async {
+    final p = await SharedPreferences.getInstance();
+    if (p.getBool('welcome_done') != true) {
+      await p.setBool('welcome_done', true);
+      if (mounted) setState(() => _welcome = true);
+    }
+  }
+
+  // চ্যাট তালিকার নাম: RPC-র নাম না থাকলে প্রোফাইলের নাম
+  String _convName(Map<String, dynamic> c) {
+    final cn = c['name'] as String?;
+    if (cn != null && cn.isNotEmpty) return cn;
+    final pn = profiles[c['other_id']]?['username'] as String?;
+    if (c['is_group'] != true && pn != null && pn.isNotEmpty) return pn;
+    return c['is_group'] == true ? t('গ্রুপ', 'Group') : t('চ্যাট', 'Chat');
+  }
+
   Future<void> _loadConvs() async {
     try {
       final rows = await supabase.rpc('my_conversations');
       _loadUnread(rows as List);
+      if ((rows as List).any((c) => c['is_group'] != true && profiles[c['other_id']]?['username'] == null)) {
+        try {
+          await loadProfiles();
+        } catch (_) {}
+      }
       if (!mounted) return;
       setState(() {
         _convs = List<Map<String, dynamic>>.from(
@@ -1036,7 +1067,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       MaterialPageRoute(
         builder: (_) => ChatPage(
           conversationId: c['id'] as String,
-          title: (c['name'] as String?) ?? 'চ্যাট',
+          title: _convName(c),
           isGroup: c['is_group'] == true,
           otherId: c['other_id'] as String?,
         ),
@@ -1215,7 +1246,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   Widget _tile(Map<String, dynamic> c) {
     final isGroup = c['is_group'] == true;
-    final name = (c['name'] as String?) ?? t('চ্যাট', 'Chat');
+    final name = _convName(c);
     final last = c['last_deleted'] == true
         ? t('মেসেজ মুছে ফেলা হয়েছে', 'Message deleted')
         : (c['last_content'] as String?) ?? t('নতুন চ্যাট', 'New chat');
@@ -1399,7 +1430,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             ),
           ]),
           const BackupBar(),
-          const WelcomeCard(),
+          if (_welcome) const WelcomeCard(),
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
             child: TextField(

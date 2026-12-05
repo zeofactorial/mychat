@@ -108,11 +108,39 @@ class _SettingsPageState extends State<SettingsPage> {
       final url = supabase.storage.from('avatars').getPublicUrl(path);
       await supabase.from('profiles').update({'avatar_url': url}).eq('id', myId);
       profiles[myId]?['avatar_url'] = url;
+      final cap = await _askCaption();
+      if (cap != null) {
+        try {
+          await supabase.from('statuses').insert({'user_id': myId, 'text': cap, 'image_url': url});
+        } catch (_) {}
+      }
       _snack(t('প্রোফাইল ছবি বদলানো হয়েছে', 'Profile picture updated'));
     } catch (e) {
       _snack(t('ছবি সেভ হয়নি: $e', 'Picture not saved: $e'));
     }
     if (mounted) setState(() => _busy = false);
+  }
+
+  /// ক্যাপশনসহ স্ট্যাটাসে পোস্ট করতে চাইলে লেখা ফেরত দেয়, না চাইলে null
+  Future<String?> _askCaption() {
+    final c = TextEditingController();
+    return showDialog<String>(
+      context: context,
+      builder: (d) => AlertDialog(
+        title: m.Text(t('প্রোফাইল ছবি', 'Profile picture')),
+        content: TextField(
+          controller: c,
+          maxLines: 3,
+          minLines: 1,
+          decoration: InputDecoration(hintText: t('ক্যাপশন লেখো (ঐচ্ছিক)...', 'Write a caption (optional)...')),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(d), child: m.Text(t('শুধু ছবি বদলাও', 'Only change photo'))),
+          FilledButton(
+              onPressed: () => Navigator.pop(d, c.text.trim()), child: m.Text(t('স্ট্যাটাসেও পোস্ট করো', 'Also post to status'))),
+        ],
+      ),
+    );
   }
 
   Future<void> _setSound(String key) async {

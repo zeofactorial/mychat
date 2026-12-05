@@ -89,6 +89,7 @@ class _ChatPageState extends State<ChatPage> {
   Map<String, dynamic>? _editing;
   List<String> _memberIds = [];
   bool _hasText = false;
+  final List<_Pending> _pending = []; // পাঠানোর অপেক্ষায় থাকা ছবি/ভিডিও/ফাইল
   bool _uploading = false;
   bool _recording = false;
   int _recSecs = 0;
@@ -173,6 +174,15 @@ class _ChatPageState extends State<ChatPage> {
 
   Future<void> _send() async {
     final text = _controller.text.trim();
+    if (text.isEmpty && _pending.isEmpty) return;
+    if (_pending.isNotEmpty && _editing == null) {
+      final list = List<_Pending>.of(_pending);
+      setState(() => _pending.clear());
+      for (final p in list) {
+        await _sendMedia(kind: p.kind, bytes: p.bytes, name: p.name, ext: p.ext);
+      }
+      if (text.isEmpty) return;
+    }
     if (text.isEmpty) return;
     final editing = _editing;
     _controller.clear();
@@ -249,7 +259,11 @@ class _ChatPageState extends State<ChatPage> {
         }
         var ext = (f.extension ?? 'bin').toLowerCase();
         if (!RegExp(r'^[a-z0-9]{1,8}$').hasMatch(ext)) ext = 'bin';
-        await _sendMedia(kind: kind, bytes: bytes, name: f.name, ext: ext);
+        if (_pending.length >= 10) {
+          _snack(t('একসাথে সর্বোচ্চ ১০টা পাঠানো যাবে', 'You can send up to 10 at once'));
+          break;
+        }
+        if (mounted) setState(() => _pending.add(_Pending(kind, bytes, f.name, ext)));
       }
     } catch (e) {
       _snack(t('ফাইল বাছাই করা যায়নি: $e', 'Could not pick file: $e'));
@@ -640,7 +654,7 @@ class _ChatPageState extends State<ChatPage> {
         IconButton.filled(icon: const Icon(Icons.send), onPressed: () => _stopRec(true)),
       ]);
     }
-    return Row(children: [
+    final bar = Row(children: [
       if (_uploading)
         const Padding(
           padding: EdgeInsets.all(12),
@@ -687,7 +701,7 @@ class _ChatPageState extends State<ChatPage> {
       CircleAvatar(
         radius: 24,
         backgroundColor: primary,
-        child: (_hasText || _editing != null)
+        child: (_hasText || _editing != null || _pending.isNotEmpty)
             ? IconButton(
                 onPressed: _send,
                 icon: Icon(_editing != null ? Icons.check : Icons.send, color: Colors.white))
@@ -696,7 +710,50 @@ class _ChatPageState extends State<ChatPage> {
                 icon: const Icon(Icons.mic, color: Colors.white)),
       ),
     ]);
+    if (_pending.isEmpty) return bar;
+    return Column(mainAxisSize: MainAxisSize.min, children: [_pendingStrip(), bar]);
   }
+
+  Widget _pendingStrip() => SizedBox(
+        height: 84,
+        child: ListView(scrollDirection: Axis.horizontal, padding: const EdgeInsets.fromLTRB(4, 6, 4, 6), children: [
+          for (var i = 0; i < _pending.length; i++)
+            Padding(
+              padding: const EdgeInsets.only(right: 10),
+              child: Stack(clipBehavior: Clip.none, children: [
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(12),
+                  child: SizedBox(
+                    width: 70,
+                    height: 70,
+                    child: _pending[i].kind == 'image'
+                        ? Image.memory(_pending[i].bytes, fit: BoxFit.cover)
+                        : Container(
+                            color: Theme.of(context).colorScheme.primary.withAlpha(40),
+                            child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+                              Icon(isVideoName(_pending[i].name) ? Icons.play_circle_fill : Icons.insert_drive_file, size: 28),
+                              Padding(
+                                padding: const EdgeInsets.symmetric(horizontal: 4),
+                                child: m.Text(_pending[i].name,
+                                    maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 10)),
+                              ),
+                            ]),
+                          ),
+                  ),
+                ),
+                Positioned(
+                  top: -6,
+                  right: -6,
+                  child: GestureDetector(
+                    onTap: () => setState(() => _pending.removeAt(i)),
+                    child: const CircleAvatar(
+                        radius: 10, backgroundColor: Colors.black54, child: Icon(Icons.close, size: 12, color: Colors.white)),
+                  ),
+                ),
+              ]),
+            ),
+        ]),
+      );
 
   List<Widget> _items(List<Map<String, dynamic>> msgs) {
     final out = <Widget>[];
@@ -946,6 +1003,18 @@ class _Bubble extends StatelessWidget {
                   child: _meta(context, onImage: true),
                 ),
               ),
+              Positioned(
+                right: 6,
+                top: 6,
+                child: GestureDetector(
+                  onTap: () => downloadMedia(c, s.data!, (msg['media_name'] ?? 'photo.jpg').toString()),
+                  child: Container(
+                    padding: const EdgeInsets.all(5),
+                    decoration: const BoxDecoration(color: Colors.black45, shape: BoxShape.circle),
+                    child: const Icon(Icons.download_rounded, size: 18, color: Colors.white),
+                  ),
+                ),
+              ),
             ]),
           );
         },
@@ -1185,4 +1254,10 @@ class ImageViewPage extends StatelessWidget {
       ),
     );
   }
+}
+
+class _Pending {
+  final String kind, name, ext;
+  final Uint8List bytes;
+  _Pending(this.kind, this.bytes, this.name, this.ext);
 }
