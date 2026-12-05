@@ -451,17 +451,8 @@ class CallSession {
       final o = await _pc!.createOffer({'offerToReceiveAudio': 1, 'offerToReceiveVideo': video ? 1 : 0});
       await _pc!.setLocalDescription(o);
       _inviteMsg = {'type': 'invite', 'name': myName, 'video': video, 'sdp': o.sdp, 'sdpType': o.type};
-      // অফলাইন থাকলে পুশ নোটিফিকেশনের জন্য একটা মেসেজ পাঠাও
-      if (convId != null && !onlineUsers.value.contains(peerId)) {
-        try {
-          await supabase.from('messages').insert({
-            'conversation_id': convId,
-            'user_id': myId,
-            'username': myName,
-            'content': '${video ? '🎥' : '📞'} $myName ${t('তোমাকে কল করছে...', 'is calling you...')}'
-          });
-        } catch (_) {}
-      }
+      // কলের পুশ এখন call-push ওয়েবহুক পাঠায়, তাই এখানে আলাদা "কল করছে" মেসেজ আর পাঠাই না
+      // (ওটা সাধারণ মেসেজ-নোটিফিকেশন সাউন্ড বাজাত)
       final se = await _send(_inviteMsg!);
       if (se != null) {
         err = t('সিগন্যাল পাঠানো যায়নি (call_signals টেবিল আছে?): $se', 'Signal failed (is the call_signals table created?): $se');
