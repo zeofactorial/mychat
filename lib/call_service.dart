@@ -75,6 +75,25 @@ class CallService {
     });
   }
 
+  /// নোটিফিকেশনের "Accept" চাপলে: কল পেজ খোলার পর নিজে থেকেই রিসিভ হবে
+  void acceptFromNotification(String? id) {
+    if (id == null || id.isEmpty) return;
+    final s = current;
+    if (s != null && s.callId == id) {
+      // কল পেজ আগেই খোলা আছে: সরাসরি রিসিভ
+      Future.delayed(const Duration(milliseconds: 250), () {
+        if (current == s && s.state.value == 'incoming') s.accept();
+      });
+      return;
+    }
+    // ইনভাইট এখনো প্রসেস হয়নি: আসামাত্র রিসিভ হবে, আর হারানো ইনভাইট খুঁজে আনি
+    pendingAcceptCallId = id;
+    Future.delayed(const Duration(seconds: 60), () {
+      if (pendingAcceptCallId == id) pendingAcceptCallId = null;
+    });
+    _catchUp();
+  }
+
   /// অ্যাপ ফিরে এলে আবার সাবস্ক্রাইব
   void refresh() {
     if (_my == null) return;

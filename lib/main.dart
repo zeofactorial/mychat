@@ -184,7 +184,7 @@ Future<void> initFcm() async {
         try {
           final mp = Map<String, dynamic>.from(jsonDecode(pl) as Map);
           if (mp['type'] == 'call') {
-            if (r.actionId == 'accept') pendingAcceptCallId = mp['call_id']?.toString();
+            if (r.actionId == 'accept') CallService.I.acceptFromNotification(mp['call_id']?.toString());
             return;
           }
           openChatFromData(mp);
@@ -248,7 +248,7 @@ Future<void> initFcm() async {
         if (d?.didNotificationLaunchApp == true && pl != null && pl.isNotEmpty) {
           final mp = Map<String, dynamic>.from(jsonDecode(pl) as Map);
           if (mp['type'] == 'call') {
-            if (d?.notificationResponse?.actionId == 'accept') pendingAcceptCallId = mp['call_id']?.toString();
+            if (d?.notificationResponse?.actionId == 'accept') CallService.I.acceptFromNotification(mp['call_id']?.toString());
           } else {
             openChatFromData(mp);
           }
