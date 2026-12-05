@@ -294,6 +294,10 @@ class CallSession {
   final camOff = ValueNotifier<bool>(false);
   final speaker = ValueNotifier<bool>(false);
   final seconds = ValueNotifier<int>(0);
+  final sharing = ValueNotifier<bool>(false);
+  final peerSharing = ValueNotifier<bool>(false);
+  MediaStream? _screen;
+  MediaStreamTrack? _camTrack;
 
   RTCPeerConnection? _pc;
   bool _remoteSet = false, _inviteSent = false, _closed = false;
@@ -543,6 +547,8 @@ class CallSession {
         } else {
           _pendingIce.add(c);
         }
+      } else if (type == 'share') {
+        peerSharing.value = d['on'] == true;
       } else if (type == 'end' || type == 'cancel' || type == 'reject' || type == 'busy') {
         await _finish(type == 'busy' ? 'busy' : (type == 'reject' ? 'declined' : 'ended'));
       }
@@ -648,6 +654,54 @@ class CallSession {
     } catch (_) {}
   }
 
+  /// স্ক্রিন শেয়ার: ক্যামেরার ভিডিও ট্র্যাকের জায়গায় স্ক্রিনের ট্র্যাক বসানো (নতুন করে কল সংযোগ লাগে না)
+  Future<void> toggleShare() async {
+    final pc = _pc;
+    if (pc == null || !video) return;
+    try {
+      RTCRtpSender? vs;
+      for (final x in await pc.getSenders()) {
+        if (x.track?.kind == 'video') vs = x;
+      }
+      if (vs == null) return;
+      if (!sharing.value) {
+        final cams = local.value?.getVideoTracks();
+        _camTrack = (cams != null && cams.isNotEmpty) ? cams.first : vs.track;
+        final scr = await navigator.mediaDevices.getDisplayMedia({'video': {'frameRate': 15}, 'audio': false});
+        _screen = scr;
+        final st = scr.getVideoTracks().first;
+        st.onEnded = () => _stopShare();
+        await vs.replaceTrack(st);
+        sharing.value = true;
+        _send({'type': 'share', 'on': true});
+      } else {
+        await _stopShare();
+      }
+    } catch (_) {
+      sharing.value = false;
+    }
+  }
+
+  Future<void> _stopShare() async {
+    if (!sharing.value && _screen == null) return;
+    sharing.value = false;
+    try {
+      for (final x in await _pc?.getSenders() ?? <RTCRtpSender>[]) {
+        if (x.track?.kind == 'video' && _camTrack != null) await x.replaceTrack(_camTrack);
+      }
+    } catch (_) {}
+    try {
+      for (final tr in _screen?.getTracks() ?? <MediaStreamTrack>[]) {
+        await tr.stop();
+      }
+      await _screen?.dispose();
+    } catch (_) {}
+    _screen = null;
+    try {
+      _send({'type': 'share', 'on': false});
+    } catch (_) {}
+  }
+
   Future<void> switchCamera() async {
     final tr = local.value?.getVideoTracks();
     if (tr != null && tr.isNotEmpty) await Helper.switchCamera(tr.first);
@@ -713,6 +767,12 @@ class CallSession {
     _lost?.cancel();
     _slowT?.cancel();
     _stopRing();
+    try {
+      for (final tr in _screen?.getTracks() ?? <MediaStreamTrack>[]) {
+        await tr.stop();
+      }
+      await _screen?.dispose();
+    } catch (_) {}
     try {
       for (final t in local.value?.getTracks() ?? <MediaStreamTrack>[]) {
         await t.stop();
@@ -941,7 +1001,7 @@ class _CallPageState extends State<CallPage> with SingleTickerProviderStateMixin
       child: Scaffold(
         backgroundColor: const Color(0xFF0B141A),
         body: AnimatedBuilder(
-          animation: Listenable.merge([s.state, s.remote, s.local, s.muted, s.camOff, s.speaker, s.seconds, s.net, onlineUsers]),
+          animation: Listenable.merge([s.state, s.remote, s.local, s.muted, s.camOff, s.speaker, s.seconds, s.net, s.sharing, s.peerSharing, onlineUsers]),
           builder: (context, _) {
             final showRemote = s.video && s.remote.value != null && s.state.value == 'connected';
             final incoming = s.state.value == 'incoming';
@@ -949,7 +1009,10 @@ class _CallPageState extends State<CallPage> with SingleTickerProviderStateMixin
             return Stack(children: [
               if (showRemote)
                 Positioned.fill(
-                    child: RTCVideoView(_rr, objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitCover)),
+                    child: RTCVideoView(_rr,
+                        objectFit: s.peerSharing.value
+                            ? RTCVideoViewObjectFit.RTCVideoViewObjectFitContain
+                            : RTCVideoViewObjectFit.RTCVideoViewObjectFitCover)),
               if (!showRemote)
                 Center(
                   child: Column(mainAxisSize: MainAxisSize.min, children: [
@@ -1009,6 +1072,8 @@ class _CallPageState extends State<CallPage> with SingleTickerProviderStateMixin
                               _btn(s.camOff.value ? Icons.videocam_off : Icons.videocam, s.toggleCam,
                                   on: s.camOff.value),
                               _btn(Icons.cameraswitch, s.switchCamera),
+                              _btn(s.sharing.value ? Icons.stop_screen_share : Icons.screen_share, s.toggleShare,
+                                  on: s.sharing.value),
                             ],
                             _btn(Icons.call_end, s.end, bg: Colors.red),
                           ]),
