@@ -24,6 +24,7 @@ import 'local_cache.dart';
 import 'mint_ui.dart';
 import 'backup_flow.dart';
 import 'official.dart';
+import 'ai_chat.dart';
 import 'backup_setup.dart';
 import 'config.dart';
 import 'i18n.dart';
@@ -1521,6 +1522,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           ),
           _onlineCard(),
           if (q.isEmpty || 'mychat'.contains(q)) const OfficialTile(),
+          if (q.isEmpty || 'gemini ai'.contains(q)) const AiChatTile(),
           if (pinned.isNotEmpty) ...[
             _sectionHeader(Icons.push_pin, t('পিন করা চ্যাট', 'Pinned Chats')),
             for (final c in pinned) _tile(c),
