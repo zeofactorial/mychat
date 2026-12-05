@@ -1,3 +1,4 @@
+import 'battery_perm.dart';
 import 'call_notify.dart';
 import 'web_push.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
@@ -892,6 +893,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     await _loadConvs();
     _touchSeen();
     startBgIfEnabled();
+    // কল/মেসেজ ঠিকমতো পেতে ব্যাকগ্রাউন্ডে চালু রাখার অনুমতি চাও
+    Future.delayed(const Duration(seconds: 3), () {
+      if (mounted) askBatteryExemption(context);
+    });
   }
 
   Future<void> _setupPush() async {
