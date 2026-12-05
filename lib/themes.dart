@@ -31,7 +31,7 @@ ThemeData buildTheme(Brightness b) {
   final base = ThemeData(useMaterial3: true, colorScheme: scheme);
   final text = GoogleFonts.interTextTheme(base.textTheme)
       .apply(fontFamilyFallback: [GoogleFonts.notoSansBengali().fontFamily!]);
-  final bg = dark ? const Color(0xFF0E0F1A) : a.bgA;
+  final bg = dark ? const Color(0xFF0E0F1A) : Colors.white;
   final card = dark ? const Color(0xFF1A1B2E) : Colors.white;
   final field = dark ? const Color(0xFF232540) : Colors.white;
   final hint = dark ? Colors.white54 : const Color(0xFF8A8DA8);

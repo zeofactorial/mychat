@@ -10,7 +10,7 @@ import 'ui_tabs.dart';
 /// পুরনো ৮টা সাধারণ ওয়ালপেপারের পরে নতুন থিমগুলোর ইনডেক্স শুরু
 const kThemeBase = 8;
 
-enum Deco { moon, leaves, waves, sunset, leavesLight, butterfly, clouds, neon, mountains, marble, aurora, sakura }
+enum Deco { none, moon, leaves, waves, sunset, leavesLight, butterfly, clouds, neon, mountains, marble, aurora, sakura }
 
 class ChatThemeDef {
   final String name, emoji;
@@ -18,8 +18,9 @@ class ChatThemeDef {
   final Color mine, theirs, mineText, theirText, accent, field;
   final bool dark;
   final Deco deco;
+  final String? img;
   const ChatThemeDef(this.name, this.emoji, this.bg, this.mine, this.theirs, this.mineText, this.theirText,
-      this.accent, this.field, this.dark, this.deco);
+      this.accent, this.field, this.dark, this.deco, {this.img});
   Color get fg => dark ? Colors.white : const Color(0xFF14201E);
 }
 
@@ -48,6 +49,46 @@ const chatThemes = <ChatThemeDef>[
       Color(0xFF042B27), Colors.white, Color(0xFF19D3B0), Color(0x40000000), true, Deco.aurora),
   ChatThemeDef('Sakura Vibes', '🌸', [Color(0xFF2A0F2E), Color(0xFF5C2250)], Color(0xFFFFB3D1), Color(0x33FFFFFF),
       Color(0xFF4A1230), Colors.white, Color(0xFFFF7EB6), Color(0x40000000), true, Deco.sakura),
+  ChatThemeDef('Purple Dusk', '🌌', [Color(0xFF5B3FC9), Color(0xFFC9A5F5)], Color(0xFF4A2BB0), Color(0xEEF0E6FF),
+      Colors.white, Color(0xFF2B1B5E), Color(0xFF7B5CF0), Color(0xCCEDE3FF), true, Deco.moon),
+  ChatThemeDef('Turquoise Beach', '🏖', [Color(0xFF000000), Color(0xFF000000)], Color(0xFF0E9AA7), Color(0xE6FFFFFF),
+      Color(0xFFFFFFFF), Color(0xFF0B3C4A), Color(0xFF0E9AA7), Color(0xCCFFFFFF), false, Deco.none, img: 'assets/wallpapers/beach.jpg'),
+  ChatThemeDef('City Sunset', '🌇', [Color(0xFF000000), Color(0xFF000000)], Color(0xFFE0486B), Color(0x73000000),
+      Color(0xFFFFFFFF), Color(0xFFFFFFFF), Color(0xFFFF7A59), Color(0x66000000), true, Deco.none, img: 'assets/wallpapers/sunset.jpg'),
+  ChatThemeDef('Misty Forest', '🌲', [Color(0xFF000000), Color(0xFF000000)], Color(0xFF2E9E4A), Color(0x80000000),
+      Color(0xFFFFFFFF), Color(0xFFFFFFFF), Color(0xFF3DBE5E), Color(0x66000000), true, Deco.none, img: 'assets/wallpapers/forest.jpg'),
+  ChatThemeDef('Dark Waves', '🖤', [Color(0xFF000000), Color(0xFF000000)], Color(0xFF50505A), Color(0x40FFFFFF),
+      Color(0xFFFFFFFF), Color(0xFFFFFFFF), Color(0xFF9A9AA6), Color(0x66000000), true, Deco.none, img: 'assets/wallpapers/dark.jpg'),
+  ChatThemeDef('Red', '●', [Color(0xFFF4F4F6), Color(0xFFF4F4F6)], Color(0xFFEF5350), Color(0xFFFCE6E6),
+      Colors.white, Color(0xFF1B1B2F), Color(0xFFEF5350), Color(0xFFFFFFFF), false, Deco.none),
+  ChatThemeDef('Orange', '●', [Color(0xFFF4F4F6), Color(0xFFF4F4F6)], Color(0xFFFF7043), Color(0xFFFFEAE4),
+      Colors.white, Color(0xFF1B1B2F), Color(0xFFFF7043), Color(0xFFFFFFFF), false, Deco.none),
+  ChatThemeDef('Blue', '●', [Color(0xFFF4F4F6), Color(0xFFF4F4F6)], Color(0xFF42A5F5), Color(0xFFE4F2FD),
+      Colors.white, Color(0xFF1B1B2F), Color(0xFF42A5F5), Color(0xFFFFFFFF), false, Deco.none),
+  ChatThemeDef('Green', '●', [Color(0xFFF4F4F6), Color(0xFFF4F4F6)], Color(0xFF66BB6A), Color(0xFFE9F5EA),
+      Colors.white, Color(0xFF1B1B2F), Color(0xFF66BB6A), Color(0xFFFFFFFF), false, Deco.none),
+  ChatThemeDef('Teal', '●', [Color(0xFFF4F4F6), Color(0xFFF4F4F6)], Color(0xFF26A69A), Color(0xFFE0F2F0),
+      Colors.white, Color(0xFF1B1B2F), Color(0xFF26A69A), Color(0xFFFFFFFF), false, Deco.none),
+  ChatThemeDef('Amber', '●', [Color(0xFFF4F4F6), Color(0xFFF4F4F6)], Color(0xFFFFB300), Color(0xFFFFF4DB),
+      Colors.white, Color(0xFF1B1B2F), Color(0xFFFFB300), Color(0xFFFFFFFF), false, Deco.none),
+  ChatThemeDef('Pink', '●', [Color(0xFFF4F4F6), Color(0xFFF4F4F6)], Color(0xFFEC407A), Color(0xFFFCE4EC),
+      Colors.white, Color(0xFF1B1B2F), Color(0xFFEC407A), Color(0xFFFFFFFF), false, Deco.none),
+  ChatThemeDef('Indigo', '●', [Color(0xFFF4F4F6), Color(0xFFF4F4F6)], Color(0xFF3F51B5), Color(0xFFE4E6F4),
+      Colors.white, Color(0xFF1B1B2F), Color(0xFF3F51B5), Color(0xFFFFFFFF), false, Deco.none),
+  ChatThemeDef('Slate', '●', [Color(0xFFF4F4F6), Color(0xFFF4F4F6)], Color(0xFF78909C), Color(0xFFECEFF1),
+      Colors.white, Color(0xFF1B1B2F), Color(0xFF78909C), Color(0xFFFFFFFF), false, Deco.none),
+  ChatThemeDef('Brown', '●', [Color(0xFFF4F4F6), Color(0xFFF4F4F6)], Color(0xFF8D6E63), Color(0xFFEFEAE9),
+      Colors.white, Color(0xFF1B1B2F), Color(0xFF8D6E63), Color(0xFFFFFFFF), false, Deco.none),
+  ChatThemeDef('Cyan', '●', [Color(0xFFF4F4F6), Color(0xFFF4F4F6)], Color(0xFF26C6DA), Color(0xFFE0F7F9),
+      Colors.white, Color(0xFF1B1B2F), Color(0xFF26C6DA), Color(0xFFFFFFFF), false, Deco.none),
+  ChatThemeDef('Lime', '●', [Color(0xFFF4F4F6), Color(0xFFF4F4F6)], Color(0xFF9CCC65), Color(0xFFF1F7E9),
+      Colors.white, Color(0xFF1B1B2F), Color(0xFF9CCC65), Color(0xFFFFFFFF), false, Deco.none),
+  ChatThemeDef('Purple', '●', [Color(0xFFF4F4F6), Color(0xFFF4F4F6)], Color(0xFFAB47BC), Color(0xFFF3E5F5),
+      Colors.white, Color(0xFF1B1B2F), Color(0xFFAB47BC), Color(0xFFFFFFFF), false, Deco.none),
+  ChatThemeDef('Violet', '●', [Color(0xFFF4F4F6), Color(0xFFF4F4F6)], Color(0xFF7E57C2), Color(0xFFECE7F6),
+      Colors.white, Color(0xFF1B1B2F), Color(0xFF7E57C2), Color(0xFFFFFFFF), false, Deco.none),
+  ChatThemeDef('Graphite', '●', [Color(0xFFF4F4F6), Color(0xFFF4F4F6)], Color(0xFF616161), Color(0xFFE8E8E8),
+      Colors.white, Color(0xFF1B1B2F), Color(0xFF616161), Color(0xFFFFFFFF), false, Deco.none),
 ];
 
 ChatThemeDef? chatThemeOf(int? i) {
@@ -61,7 +102,15 @@ class ThemeBackdrop extends StatelessWidget {
   final ChatThemeDef th;
   const ThemeBackdrop(this.th, {super.key});
   @override
-  Widget build(BuildContext context) => RepaintBoundary(child: CustomPaint(painter: _P(th), size: Size.infinite));
+  Widget build(BuildContext context) {
+    if (th.img != null) {
+      return Stack(fit: StackFit.expand, children: [
+        Image.asset(th.img!, fit: BoxFit.cover),
+        if (th.dark) const ColoredBox(color: Color(0x33000000)),
+      ]);
+    }
+    return RepaintBoundary(child: CustomPaint(painter: _P(th), size: Size.infinite));
+  }
 }
 
 class _P extends CustomPainter {
@@ -108,6 +157,8 @@ class _P extends CustomPainter {
     }
 
     switch (t.deco) {
+      case Deco.none:
+        break;
       case Deco.moon:
         stars(60);
         p.color = const Color(0xFFEFF3FF);
