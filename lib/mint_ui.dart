@@ -22,27 +22,18 @@ class _MintPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size s) {
-    final p = Paint()..color = c.withAlpha(22);
-    canvas.drawCircle(Offset(-30, s.height * .06), 120, p);
-    canvas.drawCircle(Offset(s.width + 20, s.height * .22), 90, Paint()..color = c.withAlpha(16));
-    for (var k = 0; k < 2; k++) {
-      final y = s.height * (.82 + k * .06);
-      final path = Path()..moveTo(0, s.height);
-      path.lineTo(0, y);
-      for (var x = 0.0; x <= s.width; x += 8) {
-        path.lineTo(x, y + _sin(x / (s.width / (2.2 + k))) * 16);
-      }
-      path.lineTo(s.width, s.height);
-      path.close();
-      canvas.drawPath(path, Paint()..color = c.withAlpha(k == 0 ? 20 : 12));
+    // নরম গ্রেডিয়েন্ট গ্লো (ওপরে বাঁয়ে ও নিচে ডানে)
+    void glow(Offset o, double r, int alpha) {
+      canvas.drawCircle(
+          o,
+          r,
+          Paint()
+            ..shader = RadialGradient(colors: [c.withAlpha(alpha), c.withAlpha(0)])
+                .createShader(Rect.fromCircle(center: o, radius: r)));
     }
-  }
 
-  double _sin(double v) {
-    // সাইন ছাড়া ছোট অনুমান (dart:math ছাড়াই)
-    final x = (v % 6.2831853) - 3.1415926;
-    final y = -x + (x * x * x) / 6 - (x * x * x * x * x) / 120;
-    return y.clamp(-1.0, 1.0);
+    glow(Offset(s.width * .1, -20), s.width * .75, 46);
+    glow(Offset(s.width * .95, s.height * .92), s.width * .8, 34);
   }
 }
 

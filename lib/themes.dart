@@ -11,13 +11,13 @@ class AppColorTheme {
 }
 
 const colorThemes = <AppColorTheme>[
-  AppColorTheme('Teal', Color(0xFF0B8F63), Color(0xFF22B988), Color(0xFFEAF8F2)),
-  AppColorTheme('Messenger', Color(0xFF0084FF), Color(0xFFA033FF), Color(0xFFEFF5FF)),
-  AppColorTheme('Sunset', Color(0xFFFF7A18), Color(0xFFFF2E93), Color(0xFFFFF4EA)),
-  AppColorTheme('Ocean', Color(0xFF00B4DB), Color(0xFF0066FF), Color(0xFFE9F9FF)),
-  AppColorTheme('Forest', Color(0xFF11998E), Color(0xFF38EF7D), Color(0xFFEAFAF4)),
-  AppColorTheme('Berry', Color(0xFF8E2DE2), Color(0xFFFF4E9B), Color(0xFFF6EEFF)),
-  AppColorTheme('Candy', Color(0xFFFF6FD8), Color(0xFF3813C2), Color(0xFFFFEFFB)),
+  AppColorTheme('Aurora', Color(0xFF5B5BF0), Color(0xFF9B6BFF), Color(0xFFF5F5FD)),
+  AppColorTheme('Messenger', Color(0xFF0A84FF), Color(0xFF7C5CFF), Color(0xFFF3F7FF)),
+  AppColorTheme('Sunset', Color(0xFFFF7A45), Color(0xFFFF4D8D), Color(0xFFFFF6F1)),
+  AppColorTheme('Ocean', Color(0xFF0097C7), Color(0xFF2563EB), Color(0xFFF0F9FD)),
+  AppColorTheme('Forest', Color(0xFF0F9D7A), Color(0xFF34D399), Color(0xFFF1FAF6)),
+  AppColorTheme('Berry', Color(0xFF9333EA), Color(0xFFEC4899), Color(0xFFFAF5FF)),
+  AppColorTheme('Candy', Color(0xFFF472B6), Color(0xFF6D4AFF), Color(0xFFFFF5FB)),
 ];
 
 final ValueNotifier<int> appColor = ValueNotifier<int>(0);
@@ -31,39 +31,107 @@ ThemeData buildTheme(Brightness b) {
   final base = ThemeData(useMaterial3: true, colorScheme: scheme);
   final text = GoogleFonts.interTextTheme(base.textTheme)
       .apply(fontFamilyFallback: [GoogleFonts.notoSansBengali().fontFamily!]);
-  final card = dark ? const Color(0xFF1A2623) : Colors.white;
+  final bg = dark ? const Color(0xFF0E0F1A) : a.bgA;
+  final card = dark ? const Color(0xFF1A1B2E) : Colors.white;
+  final field = dark ? const Color(0xFF232540) : Colors.white;
+  final hint = dark ? Colors.white54 : const Color(0xFF8A8DA8);
   return base.copyWith(
     textTheme: text,
-    scaffoldBackgroundColor: dark ? const Color(0xFF0F1715) : a.bgA,
+    scaffoldBackgroundColor: bg,
+    dividerTheme: DividerThemeData(color: dark ? Colors.white12 : const Color(0x14000000), space: 1),
     appBarTheme: AppBarTheme(
-      backgroundColor: dark ? const Color(0xFF0F1715) : a.bgA,
+      backgroundColor: bg,
       surfaceTintColor: Colors.transparent,
       elevation: 0,
       scrolledUnderElevation: 0,
       centerTitle: false,
-      titleTextStyle: text.titleLarge?.copyWith(fontWeight: FontWeight.w600),
+      titleTextStyle: text.titleLarge?.copyWith(
+          fontWeight: FontWeight.w800, letterSpacing: -.3, color: dark ? Colors.white : const Color(0xFF1B1B2F)),
+    ),
+    listTileTheme: ListTileThemeData(
+      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
+      titleTextStyle: text.titleMedium?.copyWith(fontWeight: FontWeight.w700, color: dark ? Colors.white : const Color(0xFF1B1B2F)),
+      subtitleTextStyle: text.bodyMedium?.copyWith(color: hint),
+    ),
+    inputDecorationTheme: InputDecorationTheme(
+      filled: true,
+      fillColor: field,
+      hintStyle: TextStyle(color: hint),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+      border: OutlineInputBorder(borderRadius: BorderRadius.circular(24), borderSide: BorderSide.none),
+      enabledBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(24),
+          borderSide: BorderSide(color: dark ? Colors.white10 : const Color(0x14000000))),
+      focusedBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(24), borderSide: BorderSide(color: a.c1, width: 1.6)),
+    ),
+    filledButtonTheme: FilledButtonThemeData(
+      style: FilledButton.styleFrom(
+        backgroundColor: a.c1,
+        foregroundColor: Colors.white,
+        minimumSize: const Size(64, 50),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+        textStyle: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15),
+      ),
+    ),
+    elevatedButtonTheme: ElevatedButtonThemeData(
+      style: ElevatedButton.styleFrom(
+        backgroundColor: a.c1,
+        foregroundColor: Colors.white,
+        elevation: 0,
+        minimumSize: const Size(64, 50),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+        textStyle: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15),
+      ),
+    ),
+    outlinedButtonTheme: OutlinedButtonThemeData(
+      style: OutlinedButton.styleFrom(
+        foregroundColor: a.c1,
+        side: BorderSide(color: a.c1.withAlpha(120)),
+        minimumSize: const Size(64, 46),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+      ),
     ),
     navigationBarTheme: NavigationBarThemeData(
       backgroundColor: card,
       surfaceTintColor: Colors.transparent,
-      elevation: 0,
-      indicatorColor: a.c1.withAlpha(dark ? 70 : 40),
+      shadowColor: a.c1.withAlpha(60),
+      elevation: 8,
+      indicatorColor: a.c1.withAlpha(dark ? 80 : 34),
       indicatorShape: const StadiumBorder(),
-      height: 66,
+      height: 68,
+      labelTextStyle: WidgetStatePropertyAll(TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: hint)),
     ),
     floatingActionButtonTheme: FloatingActionButtonThemeData(
       backgroundColor: a.c1,
       foregroundColor: Colors.white,
-      elevation: 0,
-      shape: const CircleBorder(),
+      elevation: 6,
+      highlightElevation: 2,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
     ),
-    bottomSheetTheme: BottomSheetThemeData(backgroundColor: card, surfaceTintColor: Colors.transparent),
-    // সব ছোট বার্তা (SnackBar) পপআপ কার্ডের স্টাইলে: ভাসমান, গোলাকার, রঙিন বর্ডার, ✕ বাটন
+    popupMenuTheme: PopupMenuThemeData(
+      color: card,
+      surfaceTintColor: Colors.transparent,
+      elevation: 10,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+    ),
+    chipTheme: ChipThemeData(
+      shape: const StadiumBorder(),
+      side: BorderSide.none,
+      backgroundColor: dark ? const Color(0xFF232540) : a.c1.withAlpha(22),
+      selectedColor: a.c1.withAlpha(60),
+    ),
+    bottomSheetTheme: BottomSheetThemeData(
+      backgroundColor: card,
+      surfaceTintColor: Colors.transparent,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(28))),
+    ),
+    // সব ছোট বার্তা (SnackBar) ভাসমান, গোলাকার
     snackBarTheme: SnackBarThemeData(
       behavior: SnackBarBehavior.floating,
-      backgroundColor: const Color(0xFF14123A),
+      backgroundColor: const Color(0xFF1B1B2F),
       contentTextStyle: const TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.w500),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22), side: BorderSide(color: a.c1, width: 1.4)),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20), side: BorderSide(color: a.c1.withAlpha(180), width: 1.2)),
       elevation: 8,
       insetPadding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
       showCloseIcon: true,
