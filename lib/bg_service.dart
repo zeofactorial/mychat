@@ -83,6 +83,8 @@ Future<void> stopBgOnline() async {
   } catch (_) {}
 }
 
+final Set<String> _ringed = {};
+
 @pragma('vm:entry-point')
 Future<void> bgOnStart(ServiceInstance service) async {
   DartPluginRegistrant.ensureInitialized();
@@ -124,8 +126,21 @@ Future<void> bgOnStart(ServiceInstance service) async {
             final pl = r['payload'];
             final name = (pl is Map ? pl['name'] : null)?.toString() ?? 'MyChat';
             final video = pl is Map && pl['video'] == true;
-            await showIncomingCall(ln,
-                name: name, video: video, callId: r['call_id']?.toString(), from: r['from_user']?.toString());
+            final callId = r['call_id']?.toString();
+            final from = r['from_user']?.toString();
+            await showIncomingCall(ln, name: name, video: video, callId: callId, from: from);
+            // অ্যাপ সামনে না থাকলেও কলারের স্ক্রিনে "Ringing" দেখাতে রিং-সিগন্যাল পাঠাও
+            if (callId != null && from != null && _ringed.add(callId)) {
+              try {
+                await c.from('call_signals').insert({
+                  'call_id': callId,
+                  'from_user': uid,
+                  'to_user': from,
+                  'kind': 'ringing',
+                  'payload': {'type': 'ringing', 'callId': callId},
+                });
+              } catch (_) {}
+            }
           } catch (_) {}
         },
       )
