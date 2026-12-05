@@ -22,7 +22,7 @@ Color softPrimary(BuildContext c) => Theme.of(c).colorScheme.primary.withAlpha(
     Theme.of(c).brightness == Brightness.dark ? 50 : 28);
 
 const wallpapers = <(String, Color, Color)>[
-  ('Default', Color(0xFFF2FAF8), Color(0xFF0F1715)),
+  ('Default', Color(0xFFFFFFFF), Color(0xFF0E0F1A)),
   ('Mint', Color(0xFFE3F4EF), Color(0xFF12201D)),
   ('Sky', Color(0xFFE6F0FA), Color(0xFF111B26)),
   ('Sand', Color(0xFFF6EFE2), Color(0xFF241F16)),

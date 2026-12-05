@@ -18,6 +18,7 @@ import 'package:record/record.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'call_service.dart';
 import 'chat_themes.dart';
+import 'themes.dart' show curColor;
 import 'group_profile.dart';
 import 'user_profile_page.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -700,7 +701,9 @@ class _ChatPageState extends State<ChatPage> {
       Expanded(
         child: Container(
           padding: const EdgeInsets.only(left: 16, right: 4),
-          decoration: BoxDecoration(color: _th?.field ?? cardBg(context), borderRadius: BorderRadius.circular(28)),
+          decoration: BoxDecoration(
+              color: _th?.field ?? (Theme.of(context).brightness == Brightness.dark ? const Color(0xFF232540) : const Color(0xFFF1F2F6)),
+              borderRadius: BorderRadius.circular(28)),
           child: Row(children: [
             Expanded(
               child: TextField(
@@ -818,8 +821,8 @@ class _ChatPageState extends State<ChatPage> {
           }(),
           appBar: AppBar(
             titleSpacing: 0,
-            backgroundColor: _th == null ? null : Colors.transparent,
-            scrolledUnderElevation: _th == null ? null : 0,
+            backgroundColor: Colors.transparent,
+            scrolledUnderElevation: 0,
             title: InkWell(
               onTap: _openProfile,
               child: Row(children: [
@@ -951,12 +954,12 @@ class _Bubble extends StatelessWidget {
 
   Widget _meta(BuildContext context, {bool onImage = false}) {
     final deleted = msg['deleted'] == true;
-    final c = onImage ? Colors.white : Theme.of(context).hintColor;
+    final c = (onImage || (th == null && mine)) ? Colors.white70 : Theme.of(context).hintColor;
     return Row(mainAxisSize: MainAxisSize.min, children: [
       if (msg['edited_at'] != null && !deleted)
         m.Text('${t('সম্পাদিত', 'edited')} · ', style: TextStyle(fontSize: 11, color: c)),
       m.Text(timeOf(msg['created_at']), style: TextStyle(fontSize: 11, color: c)),
-      if (mine) ...[const SizedBox(width: 3), _ticks(context, color: onImage ? Colors.white : null)],
+      if (mine) ...[const SizedBox(width: 3), _ticks(context, color: (onImage || (th == null && mine)) ? Colors.white : null)],
     ]);
   }
 
@@ -988,9 +991,9 @@ class _Bubble extends StatelessWidget {
     final path = msg['media_path'] as String?;
     final deleted = msg['deleted'] == true;
     final bubbleColor = mine
-        ? (dark ? const Color(0xFF0E4F47) : const Color(0xFFD3F0EA))
-        : cardBg(context);
-    final fg = dark ? Colors.white : const Color(0xFF14201E);
+        ? curColor.c1
+        : (dark ? const Color(0xFF262840) : const Color(0xFFF1F2F6));
+    final fg = mine ? Colors.white : (dark ? Colors.white : const Color(0xFF1B1B2F));
     final bubbleC = th != null ? (mine ? th!.mine : th!.theirs) : bubbleColor;
     final fgC = th != null ? (mine ? th!.mineText : th!.theirText) : fg;
     final isImage = !deleted && path != null && kind == 'image';
@@ -1089,12 +1092,13 @@ class _Bubble extends StatelessWidget {
       padding: isImage ? const EdgeInsets.all(3) : const EdgeInsets.fromLTRB(12, 8, 12, 6),
       constraints: BoxConstraints(maxWidth: MediaQuery.of(context).size.width * 0.78),
       decoration: BoxDecoration(
-        color: bubbleC,
+        color: (th == null && mine) ? null : bubbleC,
+        gradient: (th == null && mine) ? curColor.grad : null,
         borderRadius: BorderRadius.only(
-          topLeft: const Radius.circular(16),
-          topRight: const Radius.circular(16),
-          bottomLeft: Radius.circular(mine ? 16 : 4),
-          bottomRight: Radius.circular(mine ? 4 : 16),
+          topLeft: const Radius.circular(20),
+          topRight: const Radius.circular(20),
+          bottomLeft: Radius.circular(mine ? 20 : 5),
+          bottomRight: Radius.circular(mine ? 5 : 20),
         ),
       ),
       child: Column(crossAxisAlignment: CrossAxisAlignment.end, mainAxisSize: MainAxisSize.min, children: [
