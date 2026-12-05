@@ -43,7 +43,7 @@ jobs:
           if 'xmlns:tools' not in t:
               t = t.replace('<manifest ', '<manifest xmlns:tools="http://schemas.android.com/tools" ', 1)
           for p in ['INTERNET', 'POST_NOTIFICATIONS', 'RECORD_AUDIO', 'WAKE_LOCK',
-                    'FOREGROUND_SERVICE', 'FOREGROUND_SERVICE_SPECIAL_USE', 'VIBRATE',
+                    'FOREGROUND_SERVICE', 'FOREGROUND_SERVICE_SPECIAL_USE', 'FOREGROUND_SERVICE_MEDIA_PROJECTION', 'VIBRATE',
                     'CAMERA', 'USE_FULL_SCREEN_INTENT', 'MODIFY_AUDIO_SETTINGS', 'ACCESS_NETWORK_STATE', 'CHANGE_NETWORK_STATE', 'BLUETOOTH_CONNECT',
                     'REQUEST_IGNORE_BATTERY_OPTIMIZATIONS']:
               if 'android.permission.' + p + '"' not in t:
