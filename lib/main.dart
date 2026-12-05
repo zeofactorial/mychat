@@ -1522,7 +1522,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           ),
           _onlineCard(),
           if (q.isEmpty || 'mychat'.contains(q)) const OfficialTile(),
-          if (q.isEmpty || 'gemini ai'.contains(q)) const AiChatTile(),
+          if (q.isEmpty || 'mychat ai'.contains(q)) const AiChatTile(),
           if (pinned.isNotEmpty) ...[
             _sectionHeader(Icons.push_pin, t('পিন করা চ্যাট', 'Pinned Chats')),
             for (final c in pinned) _tile(c),

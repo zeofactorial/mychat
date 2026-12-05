@@ -9,7 +9,7 @@ import 'i18n.dart';
 import 'main.dart' show supabase, myId;
 import 'themes.dart';
 
-/// চ্যাট লিস্টের ওপরে বসানো "Gemini AI" এন্ট্রি
+/// চ্যাট লিস্টের ওপরে বসানো "MyChat AI" এন্ট্রি
 class AiChatTile extends StatelessWidget {
   const AiChatTile({super.key});
 
@@ -22,7 +22,7 @@ class AiChatTile extends StatelessWidget {
         decoration: BoxDecoration(gradient: curColor.grad, shape: BoxShape.circle),
         child: const Icon(Icons.auto_awesome, color: Colors.white),
       ),
-      title: const m.Text('Gemini AI', style: TextStyle(fontWeight: FontWeight.w700)),
+      title: const m.Text('MyChat AI', style: TextStyle(fontWeight: FontWeight.w700)),
       subtitle: m.Text(t('যেকোনো প্রশ্ন করো', 'Ask me anything')),
       onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const AiChatPage())),
     );
@@ -119,7 +119,7 @@ class _AiChatPageState extends State<AiChatPage> {
     final cs = Theme.of(context).colorScheme;
     return Scaffold(
       appBar: AppBar(
-        title: const m.Text('Gemini AI'),
+        title: const m.Text('MyChat AI'),
         actions: [
           IconButton(
             tooltip: t('মুছে ফেলো', 'Clear'),
