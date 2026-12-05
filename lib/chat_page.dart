@@ -274,8 +274,8 @@ class _ChatPageState extends State<ChatPage> {
       for (final f in files) {
         final bytes = f.bytes;
         if (bytes == null) continue;
-        if (bytes.length > 25 * 1024 * 1024) {
-          _snack(t('ফাইল ২৫ MB-এর বেশি হতে পারবে না', 'File must be under 25 MB'));
+        if (bytes.length > 50 * 1024 * 1024) {
+          _snack(t('ফাইল ৫০ MB-এর বেশি হতে পারবে না', 'File must be under 50 MB'));
           continue;
         }
         var ext = (f.extension ?? 'bin').toLowerCase();
